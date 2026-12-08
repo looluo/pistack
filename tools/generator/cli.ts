@@ -5,10 +5,15 @@
  *
  * Reads `<repo>/upstream.lock.json`, the bare cache (`PISTACK_CACHE_DIR`) and the checkout
  * (`PISTACK_UPSTREAM_DIR`), and replaces `<repo>/build` (`PISTACK_BUILD_DIR`).
+ *
+ * Pipeline steps composed into `buildTree`'s `transform` (each is a pure `Transform`):
+ *   #5  transformProfiles  — agents/{poteto-agent,comment-sicko,pstack-worker}.md
+ *
  * Exit codes: 0 ok, 1 failure.
  */
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { transformProfiles } from "../profiles/transform.ts";
 import { readLock } from "../upstream/lock.ts";
 import { defaultBuildDir, defaultCacheDir, defaultCheckoutDir, LOCK_FILE } from "../upstream/paths.ts";
 import { buildTree, BuildError } from "./build.ts";
@@ -31,6 +36,7 @@ export function main(opts: CliOptions = {}): number {
       lock,
       cacheDir: opts.cacheDir ?? defaultCacheDir(),
       outDir: opts.outDir ?? defaultBuildDir(),
+      transform: transformProfiles,
     });
     const executables = Object.values(result.execBits).filter((mode) => mode === 0o755).length;
     console.log(
