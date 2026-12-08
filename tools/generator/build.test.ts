@@ -3,6 +3,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { git } from "../upstream/testing/fixture.ts";
 import { BuildError, buildTree } from "./build.ts";
 import type { BuildTreeResult } from "./build.ts";
@@ -169,6 +170,21 @@ test("refuses an outDir that is not empty and not a previous build tree", (t) =>
   t.after(() => rmSync(victim, { recursive: true, force: true }));
   assert.throws(() => build(fx, victim), (err: unknown) => err instanceof BuildError && /refusing to overwrite/.test(err.message));
   assert.equal(readFileSync(join(victim, "precious.txt"), "utf8"), "keep me");
+
+  const aFile = join(fx.root, "a-file");
+  writeFileSync(aFile, "still here");
+  t.after(() => rmSync(aFile, { force: true }));
+  assert.throws(() => build(fx, aFile), (err: unknown) => err instanceof BuildError && /cannot use/.test(err.message));
+  assert.equal(readFileSync(aFile, "utf8"), "still here");
+
+  // The source repo's package.json is also named "pistack"; it must never count as a build tree.
+  const lookalikeRepo = join(fx.root, "repo-lookalike");
+  mkdirSync(lookalikeRepo);
+  writeFileSync(join(lookalikeRepo, "package.json"), readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url))));
+  writeFileSync(join(lookalikeRepo, "upstream.lock.json"), "{}");
+  t.after(() => rmSync(lookalikeRepo, { recursive: true, force: true }));
+  assert.throws(() => build(fx, lookalikeRepo), (err: unknown) => err instanceof BuildError && /refusing to overwrite/.test(err.message));
+  assert.ok(existsSync(join(lookalikeRepo, "upstream.lock.json")), "source repo shape is left alone");
 });
 
 test("fails with the fix named when the checkout or the bare cache is missing", (t) => {

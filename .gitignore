@@ -10,4 +10,7 @@ build/
 # isolated pi agent dir used for local smoke tests
 .tmp-agent/
 
+# project settings written by `PI_CODING_AGENT_DIR=.tmp-agent pi install --local ./build`
+.pi/
+
 *.log

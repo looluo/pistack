@@ -87,17 +87,27 @@ function assertCache(bare: string, ref: string): void {
   }
 }
 
-/** Only ever wipe a directory this generator owns: new, empty, or a previous build tree. */
+/**
+ * Only ever wipe a directory this generator owns: new, empty, or a previous build tree.
+ * A build tree has `package.json` named pistack with a `pi` manifest; the source repo has the
+ * same name, so the Lock's presence vetoes it.
+ */
 function assertOutDir(outDir: string): void {
-  if (!existsSync(outDir) || readdirSync(outDir).length === 0) return;
-  const pkg = join(outDir, "package.json");
-  let name: unknown;
+  let entries: string[];
   try {
-    name = JSON.parse(readFileSync(pkg, "utf8")).name;
-  } catch {
-    name = undefined;
+    entries = existsSync(outDir) ? readdirSync(outDir) : [];
+  } catch (err) {
+    throw new BuildError(`cannot use ${outDir} as the build tree root: ${(err as Error).message}`, { cause: err });
   }
-  if (name !== "pistack") {
+  if (entries.length === 0) return;
+  let isBuildTree = false;
+  try {
+    const pkg = JSON.parse(readFileSync(join(outDir, "package.json"), "utf8")) as { name?: unknown; pi?: unknown };
+    isBuildTree = pkg.name === "pistack" && typeof pkg.pi === "object" && pkg.pi !== null && !existsSync(join(outDir, "upstream.lock.json"));
+  } catch {
+    isBuildTree = false;
+  }
+  if (!isBuildTree) {
     throw new BuildError(`${outDir} is not empty and not a previous pistack build tree; refusing to overwrite it`);
   }
 }
