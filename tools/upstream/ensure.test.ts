@@ -22,7 +22,7 @@ function pluginVersion(dir: string): string {
 test("ensureUpstream fetches the Ref at depth 1 into the bare cache and checks it out as a plain tree", (t) => {
   const fx = fixture(t);
   const cacheDir = join(fx.root, "cache");
-  const checkoutDir = join(fx.root, "checkout");
+  const checkoutDir = join(fx.root, ".upstream", fx.first); // production shape: .upstream/<40-hex>
   const events: UpstreamEvent[] = [];
   const result = ensureUpstream({
     lock: { repo: fx.bare, ref: fx.first, version: "0.0.1", piBuild: 1 },
@@ -55,7 +55,7 @@ test("readPluginVersion reads pstack/plugin.json from a checkout", (t) => {
 test("second call with the same Ref is served from the checkout and needs no remote", (t) => {
   const fx = fixture(t);
   const cacheDir = join(fx.root, "cache");
-  const checkoutDir = join(fx.root, "checkout");
+  const checkoutDir = join(fx.root, ".upstream", fx.first); // production shape: .upstream/<40-hex>
   const lock = { repo: fx.bare, ref: fx.first, version: "0.0.1", piBuild: 1 };
   const offline = { seedDir: null, archiveDir: null } as const;
   ensureUpstream({ lock, cacheDir, checkoutDir, ...offline });
@@ -71,7 +71,7 @@ test("second call with the same Ref is served from the checkout and needs no rem
 test("with the checkout gone but the cache warm, the tree is rebuilt from the cache without a fetch", (t) => {
   const fx = fixture(t);
   const cacheDir = join(fx.root, "cache");
-  const checkoutDir = join(fx.root, "checkout");
+  const checkoutDir = join(fx.root, ".upstream", fx.first); // production shape: .upstream/<40-hex>
   const lock = { repo: fx.bare, ref: fx.first, version: "0.0.1", piBuild: 1 };
   const offline = { seedDir: null, archiveDir: null } as const;
   ensureUpstream({ lock, cacheDir, checkoutDir, ...offline });
@@ -94,7 +94,7 @@ test("origin fetch is attempted `attempts` times before giving up, and nothing i
       ensureUpstream({
         lock: { repo: join(fx.root, "no-such-remote.git"), ref: fx.first, version: "0.0.1", piBuild: 1 },
         cacheDir: join(fx.root, "cache"),
-        checkoutDir: join(fx.root, "checkout"),
+        checkoutDir: join(fx.root, ".upstream", fx.first), // production shape
         seedDir: null,
         archiveDir: null,
         retry: { attempts: 3, delayMs: 5 },
@@ -103,7 +103,8 @@ test("origin fetch is attempted `attempts` times before giving up, and nothing i
     (err: unknown) => err instanceof FetchError && err.attempts === 3 && /3 attempt/.test(err.message),
   );
   assert.deepEqual(events.map((e) => e.type), ["fetch", "fetch-failed", "fetch", "fetch-failed", "fetch", "fetch-failed"]);
-  assert.ok(!existsSync(join(fx.root, "checkout")));
+  assert.ok(!existsSync(join(fx.root, ".upstream", fx.first)));
+  assert.deepEqual(existsSync(join(fx.root, ".upstream")) ? readdirSync(join(fx.root, ".upstream")) : [], [], "no staging dirs left behind");
 });
 
 const UNREACHABLE = (fx: UpstreamFixture): string => join(fx.root, "no-such-remote.git");
@@ -114,7 +115,7 @@ test("offline: when origin is unreachable the Ref is seeded from the local refer
   const seed = join(fx.root, "seed");
   cloneShallow(fx, seed); // shallow, tip of main — the shape of D:/TEMP/cursor-plugins
   const cacheDir = join(fx.root, "cache");
-  const checkoutDir = join(fx.root, "checkout");
+  const checkoutDir = join(fx.root, ".upstream", fx.first); // production shape: .upstream/<40-hex>
   const events: UpstreamEvent[] = [];
   const result = ensureUpstream({
     lock: { repo: UNREACHABLE(fx), ref: fx.latest, version: "0.0.2", piBuild: 1 },
@@ -142,7 +143,7 @@ test("a seed clone that lacks the Ref is skipped", (t) => {
       ensureUpstream({
         lock: { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 },
         cacheDir: join(fx.root, "cache"),
-        checkoutDir: join(fx.root, "checkout"),
+        checkoutDir: join(fx.root, ".upstream", fx.first), // production shape
         seedDir: other.work,
         archiveDir: null,
         retry: NO_RETRY,
@@ -161,7 +162,7 @@ test("offline: a GitHub-style archive/<sha>.tar.gz is extracted when neither ori
   // GitHub nests the tree under `<repo>-<sha>/`; mirror that shape.
   git(["--git-dir", fx.bare, "archive", "--format=tar.gz", `--prefix=plugins-${fx.first.slice(0, 7)}/`, "-o", file, fx.first], fx.root);
   const cacheDir = join(fx.root, "cache");
-  const checkoutDir = join(fx.root, "checkout");
+  const checkoutDir = join(fx.root, ".upstream", fx.first); // production shape: .upstream/<40-hex>
   const events: UpstreamEvent[] = [];
   const result = ensureUpstream({
     lock: { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 },
@@ -186,7 +187,7 @@ test("offline: a flat <sha>.tar.gz is extracted as-is", (t) => {
   const archiveDir = join(fx.root, "archive");
   mkdirSync(archiveDir);
   git(["--git-dir", fx.bare, "archive", "--format=tar.gz", "-o", tarballPath(archiveDir, fx.latest), fx.latest], fx.root);
-  const checkoutDir = join(fx.root, "checkout");
+  const checkoutDir = join(fx.root, ".upstream", fx.first); // production shape: .upstream/<40-hex>
   const result = ensureUpstream({
     lock: { repo: UNREACHABLE(fx), ref: fx.latest, version: "0.0.2", piBuild: 1 },
     cacheDir: join(fx.root, "cache"),
@@ -203,7 +204,15 @@ test("when nothing can supply the Ref, the error says what was tried", (t) => {
   const archiveDir = join(fx.root, "archive");
   const lock = { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 };
   assert.throws(
-    () => ensureUpstream({ lock, cacheDir: join(fx.root, "cache"), checkoutDir: join(fx.root, "checkout"), seedDir: null, archiveDir, retry: { attempts: 2, delayMs: 0 } }),
+    () =>
+      ensureUpstream({
+        lock,
+        cacheDir: join(fx.root, "cache"),
+        checkoutDir: join(fx.root, ".upstream", fx.first),
+        seedDir: null,
+        archiveDir,
+        retry: { attempts: 2, delayMs: 0 },
+      }),
     (err: unknown) =>
       err instanceof FetchError &&
       err.attempts === 2 &&

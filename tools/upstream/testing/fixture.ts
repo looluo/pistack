@@ -61,7 +61,11 @@ function commitAll(work: string, message: string): string {
 }
 
 export function createUpstreamFixture(): UpstreamFixture {
-  const root = mkdtempSync(join(tmpdir(), "pistack-fixture-"));
+  // "a.b" is deliberate: with backslash paths, `\a` is one of the escape runs MSYS GNU tar
+  // decodes in `-C`, so every Windows test goes through the path shape that bit in production.
+  const tmp = mkdtempSync(join(tmpdir(), "pistack-fixture-"));
+  const root = join(tmp, "a.b");
+  mkdirSync(root, { recursive: true });
   const work = join(root, "work");
   const bare = join(root, "upstream.git");
   mkdirSync(work, { recursive: true });
@@ -81,7 +85,7 @@ export function createUpstreamFixture(): UpstreamFixture {
     first,
     latest,
     versions: { [first]: "0.0.1", [latest]: "0.0.2" },
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    cleanup: () => rmSync(tmp, { recursive: true, force: true }),
   };
 }
 

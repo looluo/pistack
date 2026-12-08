@@ -10,7 +10,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { archiveToTar, bareRepoPath, fetchRef, hasCommit, hasCommitIn, openBareRepo, readBlob } from "./git.ts";
 import type { Lock } from "./lock.ts";
 import { defaultArchiveDir, defaultCheckoutDir, defaultSeedDir, tarballPath } from "./paths.ts";
@@ -105,6 +105,10 @@ function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function toPosix(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
 function fetchWithRetry(
   bare: string,
   from: FetchSource,
@@ -132,8 +136,13 @@ function fetchWithRetry(
 
 /** Extract `tarFile` (tar or tar.gz) into `staging`; returns the directory that holds the tree root. */
 function extractTar(tarFile: string, staging: string): string {
-  // GNU tar reads `D:\x` as `host:path`, so hand it a bare file name relative to cwd.
-  const r = spawnSync("tar", ["-xf", basename(tarFile), "-C", staging], { cwd: dirname(tarFile), encoding: "utf8" });
+  // Portability: GNU tar reads `D:\x` as `host:path` and decodes `\a`/`\01`-style runs in
+  // backslash paths passed to -C (Git Bash), while bsdtar wants no `host:` either. A relative
+  // operand + an absolute forward-slash -C satisfies both tars on Windows and Linux.
+  const r = spawnSync("tar", ["-xf", basename(tarFile), "-C", toPosix(resolve(staging))], {
+    cwd: toPosix(resolve(dirname(tarFile))),
+    encoding: "utf8",
+  });
   if (r.error || r.status !== 0) {
     throw new Error(`tar failed for ${tarFile}: ${r.error?.message ?? r.stderr.trim()}`);
   }
