@@ -38,6 +38,20 @@ export interface TodoWriteDetails {
   items: TodoItem[];
 }
 
+const MARK: Record<TodoStatus, string> = { completed: "x", in_progress: ">", pending: " " };
+
+/** The widget's lines: `[x] done`, `[>] in_progress`, `[ ] pending`, one per item, in order. */
+function todoLines(items: readonly TodoItem[]): string[] {
+  return items.map((item) => `[${MARK[item.status]}] ${item.content}`);
+}
+
+/** One line for the model: how many, and of what status. */
+function confirmation(items: readonly TodoItem[]): string {
+  if (items.length === 0) return "Todo list cleared.";
+  const count = (status: TodoStatus) => items.filter((item) => item.status === status).length;
+  return `Todo list: ${items.length} items — ${count("completed")} completed, ${count("in_progress")} in progress, ${count("pending")} pending`;
+}
+
 export function todoWriteTool(pi: Pick<ExtensionAPI, "appendEntry">): ToolDefinition<typeof TodoWriteParams, TodoWriteDetails> {
   return {
     name: TODO_WRITE_TOOL,
@@ -52,9 +66,12 @@ export function todoWriteTool(pi: Pick<ExtensionAPI, "appendEntry">): ToolDefini
     parameters: TodoWriteParams,
     executionMode: "sequential", // each call replaces the list
 
-    async execute(_toolCallId, params) {
-      void pi;
-      return { content: [{ type: "text", text: `TODO ${params.items.length}` }], details: { items: params.items } };
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const items = params.items;
+      pi.appendEntry(TODO_ENTRY_TYPE, items);
+      // `undefined` clears the widget: an empty list must not leave the last one on screen.
+      if (ctx.hasUI) ctx.ui.setWidget(TODO_WIDGET_KEY, items.length > 0 ? todoLines(items) : undefined);
+      return { content: [{ type: "text", text: confirmation(items) }], details: { items } };
     },
   };
 }
