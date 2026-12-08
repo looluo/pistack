@@ -222,3 +222,17 @@ test("when nothing can supply the Ref, the error says what was tried", (t) => {
       new RegExp(`${fx.first}\\.tar\\.gz`).test(err.message),
   );
 });
+
+test("two Refs fetched into the same bare cache coexist, each depth 1", (t) => {
+  const fx = fixture(t);
+  const cacheDir = join(fx.root, "cache");
+  const events: UpstreamEvent[] = [];
+  const base = { cacheDir, seedDir: null, archiveDir: null, onEvent: (e: UpstreamEvent) => events.push(e) };
+  ensureUpstream({ ...base, lock: { repo: fx.bare, ref: fx.first, version: "0.0.1", piBuild: 1 }, checkoutDir: join(fx.root, "a", fx.first) });
+  ensureUpstream({ ...base, lock: { repo: fx.bare, ref: fx.latest, version: "0.0.2", piBuild: 1 }, checkoutDir: join(fx.root, "a", fx.latest) });
+
+  assert.ok(hasCachedCommit(cacheDir, fx.first) && hasCachedCommit(cacheDir, fx.latest));
+  assert.equal(readCachedPluginVersion(cacheDir, fx.first), "0.0.1");
+  assert.equal(readCachedPluginVersion(cacheDir, fx.latest), "0.0.2");
+  assert.deepEqual(events.map((e) => e.type), ["fetch", "checkout", "fetch", "checkout"]);
+});
