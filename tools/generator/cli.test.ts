@@ -1,9 +1,11 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ensureProfiles } from "../bridge/profiles.ts";
 import { writeLock } from "../upstream/lock.ts";
 import { FIXTURE_VERSION } from "./testing/fixture.ts";
 import { main } from "./cli.ts";
@@ -65,4 +67,23 @@ test("main() ships the real bridge: every non-test tools/bridge/*.ts byte-identi
   for (const name of readdirSync(bridgeDir)) {
     if (name.endsWith(".test.ts") || name === "testing") assert.ok(!existsSync(join(outDir, "extensions", name)), `${name} is not shipped`);
   }
+});
+
+test("the Profiles main() emits satisfy the bridge's self-write contract: written once, then a user's edits are kept", (t) => {
+  const fx = fixture(t);
+  const outDir = join(fx.root, "build-profiles");
+  assert.equal(main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir }), 0);
+  const agentDir = mkdtempSync(join(tmpdir(), "pistack-cli-agent-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const sourcesDir = join(outDir, "agents");
+  const three = ["poteto-agent.md", "comment-sicko.md", "pstack-worker.md"];
+
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: three, kept: [], missing: [] }, "generator and bridge agree on the marker");
+  for (const name of three) assert.ok(readFileSync(join(agentDir, "agents", name)).equals(readFileSync(join(sourcesDir, name))), `${name} byte-identical`);
+
+  const mine = join(agentDir, "agents", "pstack-worker.md");
+  const edited = `${readFileSync(mine, "utf8")}Edited by the user.\n`;
+  writeFileSync(mine, edited);
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: [], kept: three, missing: [] }, "same version: untouched");
+  assert.equal(readFileSync(mine, "utf8"), edited);
 });
