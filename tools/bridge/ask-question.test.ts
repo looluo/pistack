@@ -108,7 +108,7 @@ test("two questions open two dialogs in order, and both answers come back number
   assert.equal(text, "Answers:\n1. Budget: small — medium reasoning\n2. Areas: CI and releases");
 });
 
-test("inside a subagent (the session header names a parent) no dialog opens, even with a UI: the tool answers with text telling the agent to decide itself", async () => {
+test("inside a subagent (header names a parent, and pi-web's pi-web:subagent entry is there) no dialog opens, even with a UI: the tool answers with text telling the agent to decide itself", async () => {
   const { result, text, dialogs, widgets, notifications } = await ask(
     { questions: [BUDGET] },
     { parentSession: "D:/sessions/--proj--/2026-01-01T00-00-00_parent.jsonl", select: ["small — medium reasoning"] },
@@ -120,6 +120,13 @@ test("inside a subagent (the session header names a parent) no dialog opens, eve
   assert.deepEqual(notifications, []);
   assert.deepEqual(result.details, { outcome: "subagent", answers: [] });
   assert.equal(result.isError, undefined, "not an error: an instruction");
+});
+
+test("a forked session is not a subagent, though its header names a parent too (pi's /fork, pi-web's sidebar Fork): there the dialog opens", async () => {
+  const { text, dialogs } = await ask({ questions: [BUDGET] }, { parentSession: "D:/sessions/--proj--/2026-01-01T00-00-00_source.jsonl", forked: true, select: ["large — xhigh reasoning"] });
+
+  assert.deepEqual(dialogs, [{ method: "select", title: "Budget", options: BUDGET.options }]);
+  assert.equal(text, "Answers:\n1. Budget: large — xhigh reasoning");
 });
 
 test("in a session without dialogs (hasUI false: print or JSON mode) nothing opens: the tool hands the questions back as plain text and tells the model to ask and wait", async () => {

@@ -9,16 +9,17 @@
  *                  `1,3,4` is read by {@link parseMultiSelection}
  *
  * Two sessions get no dialog and text instead:
- *   - a subagent (`ctx.sessionManager.getHeader()?.parentSession`): poteto-mode's `worker.md:7`
- *     forbids asking a person, yet under pi-web a child session does have a UI, so the tool — not
- *     the model — has to refuse;
+ *   - a subagent (`isSubagentSession`: the header's `parentSession` plus pi-web's `pi-web:subagent`
+ *     entry — a fork has the former without being one): poteto-mode's `worker.md:7` forbids asking a
+ *     person, yet under pi-web a child session does have a UI, so the tool — not the model — has to
+ *     refuse;
  *   - no UI (`ctx.hasUI === false`, print / JSON mode): the model asks in plain text and waits.
  *
  * A dismissed dialog (Esc) or a stopped run is reported as `cancelled`, and the questions after it
  * are not asked. Public SDK API only (ADR 0004). `typebox` is the one runtime import; the host
  * provides it.
  */
-import type { AgentToolResult, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 
@@ -221,6 +222,26 @@ async function askMulti(ctx: Dialogs, question: AskedQuestion, signal: RunSignal
  */
 export const SUBAGENT_FALLBACK = "You are a subagent; do not ask a human. Decide, act, and report what you chose and why.";
 
+/**
+ * The entry pi-web writes first into every subagent session (`lib/subagents.ts` `SUBAGENT_META_TYPE`),
+ * and reads back to tell a subagent from a fork. Session data, not a private API (ADR 0004).
+ */
+export const SUBAGENT_MARKER = "pi-web:subagent";
+
+/**
+ * Whether this session belongs to a subagent — nobody is at the keyboard, so nobody could answer.
+ *
+ * The header alone does not say: a child names its parent there (`parentSession`), but so does a
+ * user's fork of a session (pi's `/fork`, pi-web's sidebar Fork) and a side chat. pi-web marks its
+ * subagent sessions with a `pi-web:subagent` entry and never forks those, so a session is a
+ * subagent's when its header names a parent *and* that marker is among its entries. The header is
+ * read first: a top-level session never touches its entries.
+ */
+export function isSubagentSession(session: Pick<ExtensionContext, "sessionManager">): boolean {
+  if (!session.sessionManager.getHeader()?.parentSession) return false;
+  return session.sessionManager.getEntries().some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_MARKER);
+}
+
 const NO_UI_GUIDANCE =
   "ask_question: this session has no dialog UI, so nothing was shown to the user. " +
   "Ask the questions below in plain text in your reply, then end your turn and wait for the user's answer. Do not answer them yourself.";
@@ -271,7 +292,7 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
     if (problem) return { content: [{ type: "text", text: problem }], details: { outcome: "invalid", answers: [] }, isError: true };
 
     // Under pi-web a child session does have a UI, so this is the tool's check to make, not the model's.
-    if (ctx.sessionManager.getHeader()?.parentSession) return textResult(SUBAGENT_FALLBACK, { outcome: "subagent", answers: [] });
+    if (isSubagentSession(ctx)) return textResult(SUBAGENT_FALLBACK, { outcome: "subagent", answers: [] });
 
     // Print and JSON mode: no dialog is possible, so the model asks in its reply and yields the turn.
     if (!ctx.hasUI) return textResult(noUiText(asked), { outcome: "no-ui", answers: [] });

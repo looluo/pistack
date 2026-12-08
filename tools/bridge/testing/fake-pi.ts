@@ -122,8 +122,13 @@ export interface FakeCtxOptions {
   hasUI?: boolean;
   cwd?: string;
   sessionDir?: string;
-  /** The parent's session file, as a child session's header records it: this `ctx` is a subagent's. */
+  /**
+   * The parent's session file, as a child session's header records it. By default the session is then a
+   * pi-web subagent's — the header plus the `pi-web:subagent` entry pi-web writes first. `forked: true`
+   * is a user's fork of a session: the same header, and no marker.
+   */
   parentSession?: string;
+  forked?: boolean;
   /** What the user picks, per `ui.select` call in order; a dismissed dialog when the list runs out. */
   select?: (string | undefined)[];
   /** What the user types, per `ui.input` call in order; a dismissed dialog when the list runs out. */
@@ -171,6 +176,20 @@ export function fakeCtx(opts: FakeCtxOptions = {}): FakeCtx {
         opts.parentSession
           ? { type: "session", version: 3, id: "child-session", timestamp: "2026-01-01T00:00:00.000Z", cwd, parentSession: opts.parentSession }
           : null,
+      // What pi-web writes first into a subagent session; a fork has no such entry.
+      getEntries: () =>
+        opts.parentSession && !opts.forked
+          ? [
+              {
+                type: "custom",
+                id: "entry-1",
+                parentId: null,
+                timestamp: "2026-01-01T00:00:00.000Z",
+                customType: "pi-web:subagent",
+                data: { version: 1, parentSessionId: "parent-session", parentSessionPath: opts.parentSession, profile: "poteto-agent", task: "do it" },
+              },
+            ]
+          : [],
     },
   };
   return { ctx: ctx as unknown as ExtensionContext, notifications, dialogs, widgets };

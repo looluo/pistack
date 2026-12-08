@@ -14,8 +14,8 @@
  *     the tree ships `agents/*.md`;
  *   - `ask_question` and `todo_write` are registered, with object parameter schemas, and run under
  *     the loader's module mapping (so the host-provided `typebox` resolved): a scripted `select`
- *     answer comes back, a subagent and a session without UI get text and open nothing, and the
- *     todo list lands as a `pstack:todo` entry and as widget lines.
+ *     answer comes back, a subagent and a session without UI get text and open nothing, a forked
+ *     session still asks, and the todo list lands as a `pstack:todo` entry and as widget lines.
  *
  * Safety: the bridge writes into the agent dir, so the script refuses to run without
  * PI_CODING_AGENT_DIR or when it is the real `~/.pi/agent`. Redirect HOME / USERPROFILE into the
@@ -89,7 +89,7 @@ runtime.appendEntry = (customType: string, data?: unknown) => void entries.push(
 const uiCalls: string[] = [];
 
 /** A stand-in tool context: every `ctx.ui` call is logged; `select` answers with `answer`, `input` is dismissed. */
-function toolCtx(user: { hasUI?: boolean; parentSession?: string }, answer?: string): ExtensionToolContext {
+function toolCtx(user: { hasUI?: boolean; parentSession?: string; forked?: boolean }, answer?: string): ExtensionToolContext {
   return {
     hasUI: user.hasUI ?? true,
     cwd,
@@ -109,13 +109,27 @@ function toolCtx(user: { hasUI?: boolean; parentSession?: string }, answer?: str
       getSessionDir: () => "",
       getHeader: () =>
         user.parentSession ? { type: "session", version: 3, id: "smoke-child", timestamp: "", cwd, parentSession: user.parentSession } : null,
+      // pi-web writes this first into a subagent session; a fork of a session has the header but no marker.
+      getEntries: () =>
+        user.parentSession && !user.forked
+          ? [
+              {
+                type: "custom",
+                id: "smoke-entry",
+                parentId: null,
+                timestamp: "",
+                customType: "pi-web:subagent",
+                data: { version: 1, parentSessionId: "smoke-parent", parentSessionPath: user.parentSession },
+              },
+            ]
+          : [],
     },
   } as unknown as ExtensionToolContext;
 }
 
 const textOf = (result: AgentToolResult<unknown>): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
 
-async function call(name: string, args: unknown, user: { hasUI?: boolean; parentSession?: string }, answer?: string) {
+async function call(name: string, args: unknown, user: { hasUI?: boolean; parentSession?: string; forked?: boolean }, answer?: string) {
   const tool = tools?.get(name);
   if (!tool) return { text: `${name} is not registered`, isError: true, ui: [] as string[] };
   const from = uiCalls.length;
@@ -134,6 +148,7 @@ const TODOLIST = [
 const runs = {
   "ask_question, one question": await call("ask_question", budget, {}, BUDGET_OPTIONS[1]),
   "ask_question, in a subagent": await call("ask_question", budget, { parentSession: "parent.jsonl" }, BUDGET_OPTIONS[1]),
+  "ask_question, in a fork": await call("ask_question", budget, { parentSession: "source.jsonl", forked: true }, BUDGET_OPTIONS[2]),
   "ask_question, without a UI": await call("ask_question", budget, { hasUI: false }, BUDGET_OPTIONS[1]),
   "todo_write": await call("todo_write", { items: TODOLIST }, {}),
 };
@@ -170,6 +185,7 @@ console.log(
 
 const asked = runs["ask_question, one question"]!;
 const inSubagent = runs["ask_question, in a subagent"]!;
+const inFork = runs["ask_question, in a fork"]!;
 const withoutUi = runs["ask_question, without a UI"]!;
 const wrote = runs["todo_write"]!;
 
@@ -193,6 +209,10 @@ const checks: [string, boolean][] = [
   [
     "ask_question: a subagent gets the fallback text and opens no dialog",
     inSubagent.text === "You are a subagent; do not ask a human. Decide, act, and report what you chose and why." && inSubagent.ui.length === 0,
+  ],
+  [
+    "ask_question: a forked session (parent in the header, no pi-web:subagent entry) still asks",
+    inFork.text === `Answers:\n1. Budget: ${BUDGET_OPTIONS[2]}` && inFork.ui.length === 1 && inFork.ui[0]!.startsWith('select("Budget", 3 options)'),
   ],
   ["ask_question: without a UI, plain-text guidance and no dialog", withoutUi.text.startsWith("ask_question: this session has no dialog UI") && withoutUi.ui.length === 0],
   [
