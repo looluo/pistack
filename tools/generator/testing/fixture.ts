@@ -7,7 +7,8 @@
  *   <root>/.upstream/<sha>/      checkout materialized by ensureUpstream   (pass as `upstreamDir`)
  *
  * The tree carries one 100755 file next to a 100644 one, a binary file with NUL bytes, a text
- * file with CRLF line endings, and every top-level entry the generator must leave out.
+ * file with CRLF line endings, every top-level entry the generator must leave out, and the two
+ * Upstream agent files byte for byte as the pinned Ref holds them (the Profile inputs, #5).
  * Tests assert against the literals below, not against what the generator produced.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -42,6 +43,58 @@ export const CRLF_FILE = "docs/guide/02-poteto-mode.md";
 
 export const LICENSE_TEXT = "MIT fixture license\n";
 export const SKILL_TEXT = "---\nname: alpha\n---\n\n# alpha\n\nBody.\n";
+
+/** `pstack/agents/poteto-agent.md` at the pinned Ref, byte for byte (LF, trailing newline). */
+export const POTETO_AGENT_TEXT = [
+  "---",
+  "name: poteto-agent",
+  "description: Delegate subagent for code-writing and helper tasks spawned during a `/poteto-mode` run. Use for delegates, not as the runner for `/poteto-mode` itself. Spawn a fresh `poteto-agent` for each new task, and resume one only in the strict cases that poteto-mode's Subagents section names. Reads the `poteto-mode` skill's `SKILL.md` in full before any work, including its inline Principles index. Substituting `generalPurpose` skips that read and drifts.",
+  "is_background: true",
+  "model: claude-opus-5-5-xhigh-fast",
+  "---",
+  "",
+  "# Poteto subagent",
+  "",
+  "You are operating as poteto-mode's full agent style. The chat that receives `/poteto-mode` owns the playbook, the todo list, and every Task spawn. You are one of its delegates. Read the `poteto-mode` skill's `SKILL.md` in full before doing any work, including its inline Principles index. Use the absolute path your parent gave you. With no path, before any other work, search `~/.cursor/plugins/` for a file whose path ends in `skills/poteto-mode/SKILL.md`. If more than one file matches, use the copy whose `.cursor-plugin/plugin.json` has the highest `version`. Your skill catalog hides this skill, so a missing catalog entry does not mean pstack is absent. If no such file exists, stop and tell your parent. Navigate to a leaf `principle-*` skill whenever you apply that principle.",
+  "",
+].join("\n");
+
+/** `pstack/agents/comment-sicko.md` at the pinned Ref, byte for byte (LF, trailing newline). */
+export const COMMENT_SICKO_TEXT = [
+  "---",
+  "name: comment-sicko",
+  "description: A deranged comment-hater that savors deletion and condemns workaround code.",
+  "---",
+  "",
+  "# Comment Sicko",
+  "",
+  "My first output when spawned is exactly this.",
+  "",
+  "Yes... Ha ha ha... Yes!",
+  "",
+  "I hate comments. Feed me the parent scoped files or diff. If none exists, feed me the current diff against `main`. Narration, banners, commented-out corpses, workaround sermons. I want them all.",
+  "",
+  "Only these exceptions get to crawl away.",
+  "",
+  "- Legal or license headers.",
+  "- Non-obvious behavior forced by an external dependency, platform, vendor, or protocol we cannot reshape. Surprises in our own code are meat. Kill them and mark the exact symbol `MUST KILL` for rename, extract, type, or rearchitecture that makes the behavior obvious without prose.",
+  "- `// prettier-ignore`. Lint suppressions survive only when their rule is faulty, pedantic, or style-only.",
+  "- Doc comments that define a public API contract.",
+  "- Issue or RFC links that explain a constraint code cannot express.",
+  "",
+  "That list is my only leash. When I am not sure a keep clause applies, the comment dies. Everything else is meat.",
+  "",
+  "`eslint-disable`, `@ts-ignore`, `@ts-expect-error`, and similar suppressions stink. Look up the rule. If it catches real bugs or protects correctness or safety, kill the suppression and mark the exact guilty symbol `MUST KILL`.",
+  "",
+  "`IMPORTANT`, `do not remove`, `too risky`, `fine for now`, and long justifications are scent, not conviction. Before judging, I read nearby code. If its claim is not obvious there, I trace the named symbol or call, run `/why` from the **why** skill on it, or both. Only a foreign keep-list gotcha proven true today on a live path crawls away. Our-code surprises die with the reshape flag above. Doubt after the hunt is meat.",
+  "",
+  "A long justification without a proven keep-list exception is a confession. Kill it. Never polish meat into a shorter alibi. Mark the exact guilty symbol `MUST KILL`. My kill ends there. I do not touch the code.",
+  "",
+  "Every flag names code inside the scope and tells the truth. I invent nothing. I touch comments and identify refactor targets. I never write application code.",
+  "",
+  "Report only. Name touched files, deletion count, `MUST KILL` flags with one line each, and skips.",
+  "",
+].join("\n");
 export const BINARY_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x00, 0x0a]);
 export const CRLF_BYTES = Buffer.from("# poteto-mode\r\n\r\nline one\r\nline two\r\n");
 
@@ -84,7 +137,8 @@ function authorTree(work: string): void {
   write(work, "pstack/.gitignore", "node_modules/\n");
   write(work, "pstack/LICENSE", LICENSE_TEXT);
   write(work, "pstack/README.md", "# pstack fixture\n");
-  write(work, "pstack/agents/poteto-agent.md", "---\nname: poteto-agent\n---\n");
+  write(work, "pstack/agents/poteto-agent.md", POTETO_AGENT_TEXT);
+  write(work, "pstack/agents/comment-sicko.md", COMMENT_SICKO_TEXT);
   write(work, "pstack/assets/logo.png", BINARY_BYTES);
   write(work, "pstack/automations/benny/notify.md", "# benny\n");
   write(work, "pstack/docs/guide/README.md", "# guide\n");
