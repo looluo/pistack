@@ -105,3 +105,110 @@ test("origin fetch is attempted `attempts` times before giving up, and nothing i
   assert.deepEqual(events.map((e) => e.type), ["fetch", "fetch-failed", "fetch", "fetch-failed", "fetch", "fetch-failed"]);
   assert.ok(!existsSync(join(fx.root, "checkout")));
 });
+
+const UNREACHABLE = (fx: UpstreamFixture): string => join(fx.root, "no-such-remote.git");
+const NO_RETRY = { attempts: 1, delayMs: 0 } as const;
+
+test("offline: when origin is unreachable the Ref is seeded from the local reference clone", (t) => {
+  const fx = fixture(t);
+  const seed = join(fx.root, "seed");
+  cloneShallow(fx, seed); // shallow, tip of main — the shape of D:/TEMP/cursor-plugins
+  const cacheDir = join(fx.root, "cache");
+  const checkoutDir = join(fx.root, "checkout");
+  const events: UpstreamEvent[] = [];
+  const result = ensureUpstream({
+    lock: { repo: UNREACHABLE(fx), ref: fx.latest, version: "0.0.2", piBuild: 1 },
+    cacheDir,
+    checkoutDir,
+    seedDir: seed,
+    archiveDir: null,
+    retry: NO_RETRY,
+    onEvent: (e) => events.push(e),
+  });
+
+  assert.deepEqual(result, { checkoutDir, version: "0.0.2", source: "seed" });
+  assert.deepEqual(events.map((e) => e.type), ["fetch", "fetch-failed", "fetch", "checkout"]);
+  assert.equal(events[2]?.type === "fetch" ? events[2].from : undefined, "seed");
+  assert.equal(pluginVersion(checkoutDir), "0.0.2");
+  assert.ok(hasCachedCommit(cacheDir, fx.latest), "the seed fills the bare cache, so the next call is a cache hit");
+});
+
+test("a seed clone that lacks the Ref is skipped", (t) => {
+  const fx = fixture(t);
+  const other = fixture(t); // a different upstream: holds none of fx's commits
+  const events: UpstreamEvent[] = [];
+  assert.throws(
+    () =>
+      ensureUpstream({
+        lock: { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 },
+        cacheDir: join(fx.root, "cache"),
+        checkoutDir: join(fx.root, "checkout"),
+        seedDir: other.work,
+        archiveDir: null,
+        retry: NO_RETRY,
+        onEvent: (e) => events.push(e),
+      }),
+    (err: unknown) => err instanceof FetchError && /no seed clone holding/.test(err.message),
+  );
+  assert.ok(!events.some((e) => e.type === "fetch" && e.from === "seed"));
+});
+
+test("offline: a GitHub-style archive/<sha>.tar.gz is extracted when neither origin nor a seed has the Ref", (t) => {
+  const fx = fixture(t);
+  const archiveDir = join(fx.root, "archive");
+  mkdirSync(archiveDir);
+  const file = tarballPath(archiveDir, fx.first);
+  // GitHub nests the tree under `<repo>-<sha>/`; mirror that shape.
+  git(["--git-dir", fx.bare, "archive", "--format=tar.gz", `--prefix=plugins-${fx.first.slice(0, 7)}/`, "-o", file, fx.first], fx.root);
+  const cacheDir = join(fx.root, "cache");
+  const checkoutDir = join(fx.root, "checkout");
+  const events: UpstreamEvent[] = [];
+  const result = ensureUpstream({
+    lock: { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 },
+    cacheDir,
+    checkoutDir,
+    seedDir: null,
+    archiveDir,
+    retry: NO_RETRY,
+    onEvent: (e) => events.push(e),
+  });
+
+  assert.deepEqual(result, { checkoutDir, version: "0.0.1", source: "tarball" });
+  assert.deepEqual(events.map((e) => e.type), ["fetch", "fetch-failed", "tarball", "checkout"]);
+  assert.ok(existsSync(join(checkoutDir, "pstack", "skills", "demo", "SKILL.md")));
+  assert.ok(existsSync(join(checkoutDir, "scripts", "tool.sh")));
+  assert.ok(!readdirSync(checkoutDir).some((n) => n.startsWith("plugins-")), "nesting directory is stripped");
+  assert.ok(!hasCachedCommit(cacheDir, fx.first), "a tarball cannot populate the bare cache");
+});
+
+test("offline: a flat <sha>.tar.gz is extracted as-is", (t) => {
+  const fx = fixture(t);
+  const archiveDir = join(fx.root, "archive");
+  mkdirSync(archiveDir);
+  git(["--git-dir", fx.bare, "archive", "--format=tar.gz", "-o", tarballPath(archiveDir, fx.latest), fx.latest], fx.root);
+  const checkoutDir = join(fx.root, "checkout");
+  const result = ensureUpstream({
+    lock: { repo: UNREACHABLE(fx), ref: fx.latest, version: "0.0.2", piBuild: 1 },
+    cacheDir: join(fx.root, "cache"),
+    checkoutDir,
+    seedDir: null,
+    archiveDir,
+    retry: NO_RETRY,
+  });
+  assert.deepEqual(result, { checkoutDir, version: "0.0.2", source: "tarball" });
+});
+
+test("when nothing can supply the Ref, the error says what was tried", (t) => {
+  const fx = fixture(t);
+  const archiveDir = join(fx.root, "archive");
+  const lock = { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 };
+  assert.throws(
+    () => ensureUpstream({ lock, cacheDir: join(fx.root, "cache"), checkoutDir: join(fx.root, "checkout"), seedDir: null, archiveDir, retry: { attempts: 2, delayMs: 0 } }),
+    (err: unknown) =>
+      err instanceof FetchError &&
+      err.attempts === 2 &&
+      /failed after 2 attempt/.test(err.message) &&
+      /no seed clone/.test(err.message) &&
+      new RegExp(`${fx.first}\\.tar\\.gz`).test(err.message),
+  );
+});
