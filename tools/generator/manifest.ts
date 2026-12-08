@@ -36,12 +36,13 @@ export const HOST_PROVIDED_PACKAGES = [
 ] as const;
 
 /**
- * The host-provided packages the Bridge imports at runtime — the bridge's schemas are built with
- * typebox's `Type` — each as a `"*"` peer. `manifest.test.ts` holds this list to what
- * `tools/bridge/*.ts` really imports, and `buildTree` refuses a bridge module that imports a bare
- * package the manifest does not declare (`bridge.ts` `assertBridgeImportsDeclared`).
+ * The host-provided packages the Bridge imports at run time, each as a `"*"` peer: `typebox` builds the
+ * tool schemas, `pi-ai` answers which thinking levels a model supports (`pstack_models`).
+ * `manifest.test.ts` holds this list to what `tools/bridge/*.ts` really imports, and `buildTree`
+ * refuses a bridge module that imports a bare package the manifest does not declare (`bridge.ts`
+ * `assertBridgeImportsDeclared`).
  */
-export const PEER_DEPENDENCIES: Readonly<Record<string, string>> = { typebox: "*" };
+export const PEER_DEPENDENCIES: Readonly<Record<string, string>> = { "@earendil-works/pi-ai": "*", typebox: "*" };
 
 /** dist version: the Upstream version as a prerelease of pistack, e.g. `0.15.51-pi.1`. */
 export function packageVersion(lock: Lock): string {

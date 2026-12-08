@@ -63,7 +63,7 @@ test("buildTree writes a Pi package root: manifest, skills, guide and LICENSE, a
       name: "pistack",
       version: `${FIXTURE_VERSION}-pi.1`,
       type: "module",
-      peerDependencies: { typebox: "*" },
+      peerDependencies: { "@earendil-works/pi-ai": "*", typebox: "*" },
       pi: { extensions: ["./extensions/pstack-bridge.ts"], skills: ["./skills"], changelogPath: "./CHANGELOG.md" },
     },
     "manifest carries no dependencies: the host-provided packages are \"*\" peers",
@@ -247,11 +247,12 @@ test("a bridge module may import at run time only a host-provided package, decla
   assert.equal(read(ok, "extensions/schemas.ts").toString("utf8"), 'import { Type } from "typebox";\nexport const schema = Type.Object({});\n');
 
   const undeclared = join(fx.root, "build-peers-undeclared");
+  // Host-provided, so allowed in principle — but the manifest names only what the bridge imports today.
   assert.throws(
-    () => buildWith('import { StringEnum } from "@earendil-works/pi-ai";\nexport const s = StringEnum(["a"]);\n', undeclared),
+    () => buildWith('import type { AgentMessage } from "@earendil-works/pi-agent-core";\nimport { isAgentMessage } from "@earendil-works/pi-agent-core";\nexport const s = isAgentMessage;\n', undeclared),
     (err: unknown) =>
       err instanceof BuildError &&
-      /^extensions\/schemas\.ts imports @earendil-works\/pi-ai at run time, but the manifest does not declare it in peerDependencies/.test(err.message),
+      /^extensions\/schemas\.ts imports @earendil-works\/pi-agent-core at run time, but the manifest does not declare it in peerDependencies/.test(err.message),
   );
   assert.ok(!existsSync(undeclared), "nothing is written on failure");
 
