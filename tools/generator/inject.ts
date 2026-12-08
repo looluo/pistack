@@ -1,5 +1,6 @@
 /**
- * Pipeline step #4a: find the Cursor names a skill uses, and put the Adapter line behind its H1.
+ * Pipeline steps #4a: copy the Adapter into the tree, find the Cursor names each skill uses,
+ * and put the Adapter line behind the H1 of every skill that uses one.
  *
  * Upstream's `classify()` (generate-pstack-harness-trees.mjs `:69-85`) decides which skills get
  * the adaptation hint: it reads every `.md` file under `skills/<name>/` (SKILL.md, playbooks,
@@ -8,6 +9,8 @@
  * of 60 skills are wrapped here as in the Upstream's own Claude Code tree; {@link injectAdapterLines}
  * does the insertion (`:128-134`).
  */
+import { BuildError } from "./build.ts";
+import { ADAPTER_PATH, ADAPTER_SOURCE } from "./manifest.ts";
 import { TERMS } from "./terms.ts";
 import type { TreeFile } from "./tree.ts";
 
@@ -133,4 +136,16 @@ export function injectAdapterLines(files: readonly TreeFile[], opts: InjectOptio
     const injected = `${h1}${eol}${eol}${adapterLine(line)}${eol}${eol}`;
     return { ...f, bytes: Buffer.from(text.slice(0, at) + injected + text.slice(at + m[0].length), "utf8") };
   });
+}
+
+/**
+ * The Adapter itself: `docs/adapter/pi-electron.md` as authored in this repository, copied byte
+ * for byte to {@link ADAPTER_PATH} in the tree. It goes in before the line that links to it,
+ * so that link resolves inside the tree and is never rewritten or flagged.
+ */
+export function addAdapter(files: readonly TreeFile[], bytes: Buffer): TreeFile[] {
+  if (files.some((f) => f.path === ADAPTER_PATH)) {
+    throw new BuildError(`${ADAPTER_PATH} is already in the tree: the Adapter is copied from ${ADAPTER_SOURCE} once, by the first pipeline step`);
+  }
+  return [...files, { path: ADAPTER_PATH, mode: 0o644, bytes }];
 }
