@@ -79,3 +79,58 @@ export function matchTerms(files: readonly TreeFile[]): SkillTerms {
   }
   return out;
 }
+
+/** Options for {@link injectAdapterLines}. */
+export interface InjectOptions {
+  /** Tree-internal POSIX path of the Adapter, e.g. `docs/harness/pi-electron.md`; a skill links it as `../../<adapterRel>`. */
+  adapterRel: string;
+  /** Receives one line per skill that uses Cursor names but has no H1 to put the line under (upstream `:91`). */
+  problems: string[];
+}
+
+/** The adaptation hint, worded as the Upstream words it for Claude Code (`:128-130`), for pi-agent-electron. */
+export function adapterLine(adapterRel: string): string {
+  return `In pi-agent-electron, read [the pi-agent-electron adapter](../../${adapterRel}) once per session before you follow this skill. ` +
+    "It maps the Cursor names in pstack skills to pi-agent-electron.";
+}
+
+/** A frontmatter block: `---`, any lines, `---`. What follows is the body the model reads. */
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
+/** The first H1 of a body: a `# ` line and the blank lines (LF or CRLF) that follow it, or the end of the file. */
+const H1 = /^(# [^\n]*?)(\r?\n(?:\r?\n)*|$)/m;
+
+/** Byte offset where the body of a SKILL.md starts: after its frontmatter, or 0 without one (a `# ` line inside the frontmatter is a YAML comment, not an H1). */
+function bodyStart(text: string): number {
+  return FRONTMATTER.exec(text)?.[0].length ?? 0;
+}
+
+/**
+ * Put {@link adapterLine} directly after the H1 of every `skills/<name>/SKILL.md` that uses a
+ * Cursor name ({@link matchTerms}): H1, blank line, the line, blank line, then whatever followed
+ * the H1 — with the file's own line endings. However many blank lines followed the H1, exactly
+ * one separates it from the line and the line from the body (upstream `:134`).
+ *
+ * A skill that uses Cursor names but has no H1 cannot carry the line: it is reported through
+ * `problems` and left as it is. Every other file — other skills, playbooks, scripts — is
+ * returned untouched. The input is never mutated.
+ */
+export function injectAdapterLines(files: readonly TreeFile[], opts: InjectOptions): TreeFile[] {
+  const terms = matchTerms(files);
+  const line = opts.adapterRel;
+  return files.map((f) => {
+    const skill = SKILL_MD.exec(f.path)?.[1];
+    if (!skill || !f.path.endsWith("/SKILL.md") || terms.get(skill)?.length === 0) return f;
+    const text = f.bytes.toString("utf8");
+    const start = bodyStart(text);
+    const m = H1.exec(text.slice(start));
+    if (!m) {
+      opts.problems.push(`skills/${skill}/SKILL.md uses Cursor names but has no H1`);
+      return f;
+    }
+    const h1 = m[1];
+    const eol = m[2].startsWith("\r\n") ? "\r\n" : "\n";
+    const at = start + m.index;
+    const injected = `${h1}${eol}${eol}${adapterLine(line)}${eol}${eol}`;
+    return { ...f, bytes: Buffer.from(text.slice(0, at) + injected + text.slice(at + m[0].length), "utf8") };
+  });
+}
