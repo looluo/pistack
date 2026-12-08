@@ -21,6 +21,8 @@
  * the build before anything is written, and every problem is printed.
  *
  * Exit codes: 0 ok, 1 failure.
+ *
+ * {@link planBuild} is the same plan without the writing; `execbits-check.ts` reads disk against it.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,8 +33,8 @@ import { readLock } from "../upstream/lock.ts";
 import type { Lock } from "../upstream/lock.ts";
 import { defaultBuildDir, defaultCacheDir, defaultCheckoutDir, LOCK_FILE, REPO_ROOT } from "../upstream/paths.ts";
 import { defaultBridgeDir } from "./bridge.ts";
-import { buildTree } from "./build.ts";
-import type { BuildContext, Transform } from "./build.ts";
+import { buildTree, planTree } from "./build.ts";
+import type { BuildContext, PlanTreeOptions, Transform } from "./build.ts";
 import { BuildProblems, runChecks } from "./checks.ts";
 import { BuildError } from "./error.ts";
 import { addAdapter, adapterLine, injectAdapterLines } from "./inject.ts";
@@ -62,6 +64,23 @@ export function readAdapter(path: string): Buffer {
   } catch (err) {
     throw new BuildError(`cannot read the Adapter at ${path}: ${(err as Error).message}`, { cause: err });
   }
+}
+
+/** The Lock and the Adapter as the CLI reads them: explicit paths, else the repo's own. */
+function readInputs(opts: CliOptions): { lock: Lock; adapter: Buffer } {
+  return {
+    lock: readLock(opts.lockPath ?? LOCK_FILE),
+    adapter: readAdapter(opts.adapterPath ?? join(REPO_ROOT, ...ADAPTER_SOURCE.split("/"))),
+  };
+}
+
+/** The locations that depend on the Ref: explicit, else where `paths.ts` puts them. */
+function locations(opts: CliOptions, lock: Lock): Pick<PlanTreeOptions, "cacheDir" | "upstreamDir" | "bridgeDir"> {
+  return {
+    cacheDir: opts.cacheDir ?? defaultCacheDir(),
+    upstreamDir: opts.upstreamDir ?? defaultCheckoutDir(lock.ref),
+    bridgeDir: opts.bridgeDir ?? defaultBridgeDir(),
+  };
 }
 
 /** Every blob under the Upstream's `pstack/` at `ref`, pstack-relative: what a relative link may resolve to. */
@@ -112,19 +131,34 @@ export function summary(files: readonly TreeFile[], lock: Lock): string {
   return `build: ${skills.length} skills, ${wrapped} SKILL.md with the adapter line; ${plural} at ${base}/blob/${lock.ref.slice(0, 7)}/pstack/…; worktree-audit.sh reads Pi sessions`;
 }
 
+/** The build tree as `npm run build` writes it, in memory — nothing on disk is touched or read. */
+export interface PlannedBuild {
+  lock: Lock;
+  /** Sorted, unique, final: what {@link buildTree} would write and whose {@link modeMap} it would report. */
+  files: TreeFile[];
+}
+
+/**
+ * Plan the build tree exactly as {@link main} builds it, without writing. `execbits-check.ts`
+ * compares the modes of this plan with what is on disk; a check that re-wrote the tree first
+ * would only ever agree with itself.
+ */
+export function planBuild(opts: CliOptions): PlannedBuild {
+  const { lock, adapter } = readInputs(opts);
+  const step = pipeline({ lock, adapter, problems: [] });
+  return { lock, files: planTree({ ...locations(opts, lock), lock, transform: step }) };
+}
+
 export function main(opts: CliOptions = {}): number {
   try {
-    const lock = readLock(opts.lockPath ?? LOCK_FILE);
-    const adapter = readAdapter(opts.adapterPath ?? join(REPO_ROOT, ...ADAPTER_SOURCE.split("/")));
+    const { lock, adapter } = readInputs(opts);
     const problems: string[] = [];
     const step = pipeline({ lock, adapter, problems });
     let built: TreeFile[] = [];
     const result = buildTree({
-      upstreamDir: opts.upstreamDir ?? defaultCheckoutDir(lock.ref),
+      ...locations(opts, lock),
       lock,
-      cacheDir: opts.cacheDir ?? defaultCacheDir(),
       outDir: opts.outDir ?? defaultBuildDir(),
-      bridgeDir: opts.bridgeDir ?? defaultBridgeDir(),
       transform: (files, ctx) => (built = step(files, ctx)),
     });
     const executables = Object.values(result.execBits).filter((mode) => mode === 0o755).length;

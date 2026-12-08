@@ -10,6 +10,9 @@
  * output, POSIX paths inside the tree — two runs, or a run on Windows and one on Ubuntu,
  * produce identical bytes. Exec bits come from git tree modes; on Windows they are only
  * reported (`execBits`), on POSIX they are also applied with chmod.
+ *
+ * {@link planTree} is everything but the writing: the same tree in memory, for a check that
+ * must not touch disk (`execbits-check.ts`).
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +47,7 @@ export interface BuildContext {
  */
 export type Transform = (files: TreeFile[], ctx: BuildContext) => TreeFile[];
 
-export interface BuildTreeOptions {
+export interface PlanTreeOptions {
   /**
    * Checkout of `lock.ref` as `npm run upstream:fetch` materializes it. Not read for bytes
    * (see `upstream.ts`); it must exist so that a forgotten fetch fails here, with the fix named.
@@ -53,12 +56,15 @@ export interface BuildTreeOptions {
   lock: Lock;
   /** Directory holding the bare cache `upstream.git` — the authority for bytes and modes. */
   cacheDir: string;
-  /** Build tree root. Recreated from scratch; must be empty, new, or a previous build tree. */
-  outDir: string;
   /** The Bridge's sources (`tools/bridge/` in this repo), copied verbatim into `extensions/`. Default: `defaultBridgeDir()`. */
   bridgeDir?: string;
   /** Pipeline steps applied to the copied Upstream files, in order. Default: copy verbatim. */
   transform?: Transform;
+}
+
+export interface BuildTreeOptions extends PlanTreeOptions {
+  /** Build tree root. Recreated from scratch; must be empty, new, or a previous build tree. */
+  outDir: string;
 }
 
 export interface BuildTreeResult {
@@ -119,12 +125,16 @@ export function generatedFiles(lock: Lock): TreeFile[] {
   ];
 }
 
-export function buildTree(opts: BuildTreeOptions): BuildTreeResult {
-  const { lock, cacheDir, outDir } = opts;
+/**
+ * The build tree in memory, sorted, every path unique: the copied Upstream files through the
+ * pipeline steps, the generated text files, and the bridge modules. Throws a {@link BuildError}
+ * naming the fix when the checkout or the bare cache is missing. Writes nothing.
+ */
+export function planTree(opts: PlanTreeOptions): TreeFile[] {
+  const { lock, cacheDir } = opts;
   assertCheckout(opts.upstreamDir);
   const bare = bareRepoPath(cacheDir);
   assertCache(bare, lock.ref);
-  assertOutDir(outDir);
   const bridge = bridgeFiles(opts.bridgeDir ?? defaultBridgeDir());
 
   const copied = loadUpstreamFiles(cacheDir, lock.ref);
@@ -136,7 +146,12 @@ export function buildTree(opts: BuildTreeOptions): BuildTreeResult {
     if (seen.has(f.path)) throw new BuildError(`duplicate path in build tree: ${f.path}`);
     seen.add(f.path);
   }
+  return files;
+}
 
-  writeTree(outDir, files);
-  return { outDir, files: files.length, execBits: modeMap(files) };
+export function buildTree(opts: BuildTreeOptions): BuildTreeResult {
+  assertOutDir(opts.outDir);
+  const files = planTree(opts);
+  writeTree(opts.outDir, files);
+  return { outDir: opts.outDir, files: files.length, execBits: modeMap(files) };
 }
