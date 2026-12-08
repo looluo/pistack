@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PSTACK_SECTION } from "./inject.ts";
 import pstackBridge from "./pstack-bridge.ts";
-import { fakeCtx, fakePi, hostEvent, slashes, tempAgentDir, useEnv } from "./testing/fake-pi.ts";
+import { fakeCtx, fakePi, hostEvent, runTool, slashes, tempAgentDir, textOf, useEnv } from "./testing/fake-pi.ts";
 import type { FakePi } from "./testing/fake-pi.ts";
-
 /** `<repo>/tools`: the entry sits at `tools/bridge/pstack-bridge.ts` in the source repo, so its package root is `tools/`. */
 const TOOLS_DIR = slashes(dirname(fileURLToPath(new URL("./", import.meta.url)))).replace(/\/$/, "");
 /** An absolute cwd and the slug the host's rule gives it: leading separator dropped, `:` becomes `-` (Windows only here). */
@@ -53,6 +52,30 @@ test("the entry registers before_agent_start and puts the three blocks into syst
   );
   assert.equal(pi.registered.filter(([name]) => name === "before_agent_start").length, 1);
   assert.deepEqual(readdirSync(join(agentDir, "agents")), ["settings.json"], "this source repo ships no profiles, so none are written");
+});
+
+test("the entry registers the two interaction tools next to the handler: ask_question, then todo_write", (t) => {
+  const agentDir = tempAgentDir(t);
+  const pi = load(t, agentDir);
+  assert.deepEqual(
+    pi.tools.map((tool) => tool.name),
+    ["ask_question", "todo_write"],
+  );
+  assert.equal(pi.registered.filter(([name]) => name === "before_agent_start").length, 1, "the handler from #6 stays");
+});
+
+test("the tools are wired to the entry's own pi: todo_write appends its entry through it, and ask_question answers through the session's ui", async (t) => {
+  const agentDir = tempAgentDir(t);
+  const pi = load(t, agentDir);
+  const ui = fakeCtx({ select: ["small — medium reasoning"] });
+
+  const todo = await runTool(pi, "todo_write", { items: [{ content: "Frame", status: "completed" }] }, ui.ctx);
+  assert.deepEqual(pi.entries, [["pstack:todo", [{ content: "Frame", status: "completed" }]]], "appended on the pi the entry was given");
+  assert.equal(textOf(todo), "Todo list: 1 item — 1 completed, 0 in progress, 0 pending");
+
+  const budget = ["large — xhigh reasoning", "medium — high reasoning", "small — medium reasoning"];
+  const asked = await runTool(pi, "ask_question", { questions: [{ question: "Budget?", options: budget }] }, ui.ctx);
+  assert.equal(textOf(asked), "Answers:\n1. Budget?: small — medium reasoning");
 });
 
 test("the host's session directory is reported as-is when it has one", async (t) => {

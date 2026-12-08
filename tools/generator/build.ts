@@ -3,7 +3,8 @@
  *
  *   load     bytes + modes of skills/, docs/guide/, LICENSE from the bare cache at `lock.ref`
  *   transform  in-place rewrites of the loaded files (adapter injection, link rewrites, profiles: #3–#5)
- *   emit     manifest, CHANGELOG, README, and the bridge modules (tools/bridge/ → extensions/);
+ *   emit     manifest, CHANGELOG, README, and the bridge modules (tools/bridge/ → extensions/),
+ *            which may import at run time only the host-provided packages the manifest names as peers;
  *            write everything sorted to `outDir`
  *
  * `buildTree` is a pure function of (Lock, bare cache, bridge sources): no timestamps, no host paths in the
@@ -18,10 +19,11 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lock } from "../upstream/lock.ts";
 import { bareRepoPath, hasCommit } from "../upstream/git.ts";
-import { bridgeFiles, defaultBridgeDir } from "./bridge.ts";
+import { assertBridgeImportsDeclared, bridgeFiles, defaultBridgeDir } from "./bridge.ts";
 import { BuildError } from "./error.ts";
 import {
   CHANGELOG_PATH,
+  PEER_DEPENDENCIES,
   README_PATH,
   renderChangelog,
   renderManifest,
@@ -136,6 +138,7 @@ export function planTree(opts: PlanTreeOptions): TreeFile[] {
   const bare = bareRepoPath(cacheDir);
   assertCache(bare, lock.ref);
   const bridge = bridgeFiles(opts.bridgeDir ?? defaultBridgeDir());
+  assertBridgeImportsDeclared(bridge, PEER_DEPENDENCIES);
 
   const copied = loadUpstreamFiles(cacheDir, lock.ref);
   const ctx: BuildContext = { lock, cacheDir };
