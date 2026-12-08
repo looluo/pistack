@@ -10,7 +10,7 @@
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test \"tools/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json",
-    "build": "node -e \"console.log('build: not implemented yet (ticket #2, generator)')\"",
+    "build": "node --disable-warning=ExperimentalWarning tools/generator/cli.ts",
     "upstream:fetch": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts fetch",
     "upstream:bump": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts bump"
   },

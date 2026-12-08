@@ -5,6 +5,7 @@
  *   PISTACK_UPSTREAM_DIR  replaces <repo>/.upstream            (holds one checkout per Ref)
  *   PISTACK_SEED_DIR      replaces D:/TEMP/cursor-plugins      (offline seed clone); "" disables
  *   PISTACK_ARCHIVE_DIR   replaces <repo>/archive              (offline tarballs); "" disables
+ *   PISTACK_BUILD_DIR     replaces <repo>/build                (the build tree `npm run build` writes)
  */
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,6 +34,11 @@ export function defaultUpstreamRoot(): string {
 
 export function defaultCheckoutDir(ref: string): string {
   return join(defaultUpstreamRoot(), ref);
+}
+
+/** Where `npm run build` writes the build tree (`PISTACK_BUILD_DIR` overrides `<repo>/build`). */
+export function defaultBuildDir(): string {
+  return override("PISTACK_BUILD_DIR", join(REPO_ROOT, "build"))!;
 }
 
 /** Reference clone used as an offline seed when it exists on this machine. */
