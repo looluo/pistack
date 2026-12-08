@@ -15,10 +15,12 @@
  * Tickets #7/#8 add tools (`pi.registerTool`) and commands next to the handler below.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { askQuestionTool } from "./ask-question.ts";
 import { disabledPromptLine, notifyIfDisabled, readBuiltInEnabled } from "./builtin.ts";
 import { applyBeforeAgentStart, buildInjectionBlocks } from "./inject.ts";
 import { ensureProfiles } from "./profiles.ts";
 import { defaultSessionDir, packageRootFromModuleUrl, profileSourcesDir, resolveAgentDir } from "./root.ts";
+import { todoWriteTool } from "./todo-write.ts";
 
 export default function pstackBridge(pi: ExtensionAPI): void {
   const packageRoot = packageRootFromModuleUrl(import.meta.url);
@@ -38,4 +40,8 @@ export default function pstackBridge(pi: ExtensionAPI): void {
 
     if (!warnedBuiltIns) warnedBuiltIns = notifyIfDisabled(ctx, builtInEnabled, agentDir);
   });
+
+  // The interaction tools (plan §7 rows 3–4): Cursor's AskQuestion and the todolist, on Pi's UI.
+  pi.registerTool(askQuestionTool);
+  pi.registerTool(todoWriteTool(pi));
 }

@@ -9,7 +9,6 @@ import { PSTACK_SECTION } from "./inject.ts";
 import pstackBridge from "./pstack-bridge.ts";
 import { fakeCtx, fakePi, hostEvent, slashes, tempAgentDir, useEnv } from "./testing/fake-pi.ts";
 import type { FakePi } from "./testing/fake-pi.ts";
-
 /** `<repo>/tools`: the entry sits at `tools/bridge/pstack-bridge.ts` in the source repo, so its package root is `tools/`. */
 const TOOLS_DIR = slashes(dirname(fileURLToPath(new URL("./", import.meta.url)))).replace(/\/$/, "");
 /** An absolute cwd and the slug the host's rule gives it: leading separator dropped, `:` becomes `-` (Windows only here). */
@@ -53,6 +52,16 @@ test("the entry registers before_agent_start and puts the three blocks into syst
   );
   assert.equal(pi.registered.filter(([name]) => name === "before_agent_start").length, 1);
   assert.deepEqual(readdirSync(join(agentDir, "agents")), ["settings.json"], "this source repo ships no profiles, so none are written");
+});
+
+test("the entry registers the two interaction tools next to the handler: ask_question, then todo_write", (t) => {
+  const agentDir = tempAgentDir(t);
+  const pi = load(t, agentDir);
+  assert.deepEqual(
+    pi.tools.map((tool) => tool.name),
+    ["ask_question", "todo_write"],
+  );
+  assert.equal(pi.registered.filter(([name]) => name === "before_agent_start").length, 1, "the handler from #6 stays");
 });
 
 test("the host's session directory is reported as-is when it has one", async (t) => {
