@@ -49,7 +49,8 @@ function todoLines(items: readonly TodoItem[]): string[] {
 function confirmation(items: readonly TodoItem[]): string {
   if (items.length === 0) return "Todo list cleared.";
   const count = (status: TodoStatus) => items.filter((item) => item.status === status).length;
-  return `Todo list: ${items.length} items — ${count("completed")} completed, ${count("in_progress")} in progress, ${count("pending")} pending`;
+  const howMany = `${items.length} item${items.length === 1 ? "" : "s"}`;
+  return `Todo list: ${howMany} — ${count("completed")} completed, ${count("in_progress")} in progress, ${count("pending")} pending`;
 }
 
 export function todoWriteTool(pi: Pick<ExtensionAPI, "appendEntry">): ToolDefinition<typeof TodoWriteParams, TodoWriteDetails> {
