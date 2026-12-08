@@ -95,14 +95,53 @@ interface AskedQuestion {
   base: { index: number; question: string; header?: string; multi: boolean };
 }
 
+/** Cursor's names for the multi flag, read in this order; ours comes first. */
+const MULTI_KEYS = ["multi", "allow_multiple", "allowMultiple", "multiSelect", "multi_select"] as const;
+
+function optionLabel(option: unknown): unknown {
+  if (typeof option !== "object" || option === null) return option;
+  const { label, value } = option as { label?: unknown; value?: unknown };
+  return typeof label === "string" ? label : typeof value === "string" ? value : option;
+}
+
+/** One question in our schema, whatever Cursor spelling it came in. */
+function foldQuestion(question: unknown): unknown {
+  if (typeof question !== "object" || question === null) return question;
+  const out = { ...(question as Record<string, unknown>) };
+  for (const key of MULTI_KEYS) {
+    if (typeof out[key] === "boolean") {
+      out.multi = out[key];
+      break;
+    }
+  }
+  for (const key of MULTI_KEYS) if (key !== "multi") delete out[key]; // one spelling in, ours out
+  if (Array.isArray(out.options)) out.options = out.options.map(optionLabel);
+  return out;
+}
+
+/**
+ * The call in our schema, from Cursor's spellings of it: `allow_multiple` / `multiSelect` → `multi`,
+ * and `options` given as `{ label }` (or `{ value }`) objects → those strings. Anything else is left
+ * for the schema to reject. Idempotent: {@link askQuestionTool} runs it before validation
+ * (`prepareArguments`, so `{ label }` options validate) and again in `execute` (extra properties pass
+ * validation, so an alias would otherwise be silently ignored).
+ */
+export function foldCursorSpellings(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || !Array.isArray((input as { questions?: unknown }).questions)) return input;
+  return { ...input, questions: (input as { questions: unknown[] }).questions.map(foldQuestion) };
+}
+
 function toAsked(questions: readonly Question[]): AskedQuestion[] {
-  return questions.map((q, i) => ({
-    index: i + 1,
-    label: q.header?.trim() || q.question,
-    options: q.options,
-    multi: q.multi === true,
-    base: { index: i + 1, question: q.question, ...(q.header === undefined ? {} : { header: q.header }), multi: q.multi === true },
-  }));
+  return (questions as readonly unknown[]).map(foldQuestion).map((folded, i) => {
+    const q = folded as Question;
+    return {
+      index: i + 1,
+      label: q.header?.trim() || q.question,
+      options: q.options,
+      multi: q.multi === true,
+      base: { index: i + 1, question: q.question, ...(q.header === undefined ? {} : { header: q.header }), multi: q.multi === true },
+    };
+  });
 }
 
 /** The answer to one question, as the model reads it: one line per question, its label first. */
@@ -205,6 +244,9 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
     "ask_question reaches no person from a subagent or a session without dialogs: follow the text it returns instead of waiting.",
   ],
   parameters: AskQuestionParams,
+  prepareArguments(args) {
+    return foldCursorSpellings(args) as Static<typeof AskQuestionParams>;
+  },
   executionMode: "sequential", // one dialog at a time
 
   async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

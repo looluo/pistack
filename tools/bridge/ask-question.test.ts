@@ -178,3 +178,30 @@ test("a dismissed multi-choice dialog is cancelled too, not an empty selection",
   assert.deepEqual(dialogs, [{ method: "input", title: "Which areas matter most?\n1. a\n2. b\n\nReply with numbers separated by commas (e.g. 1,2).", placeholder: "1. a · 2. b — reply with numbers separated by commas" }]);
   assert.equal(text, "Answers:\n1. Which areas matter most?: cancelled\nThe user dismissed the dialog. Do not answer for them: ask again, or go on without the answer.");
 });
+
+test("Cursor's spellings work as they are: allow_multiple or multiSelect means multi, and options given as { label } objects are their labels", async () => {
+  const cursor = { question: "Which areas matter most?", options: [{ label: "Setup and config" }, { label: "Code review" }], allow_multiple: true };
+  const { text, dialogs } = await ask({ questions: [cursor] }, { input: ["2"] });
+
+  assert.deepEqual(dialogs, [
+    {
+      method: "input",
+      title: "Which areas matter most?\n1. Setup and config\n2. Code review\n\nReply with numbers separated by commas (e.g. 1,2).",
+      placeholder: "1. Setup and config · 2. Code review — reply with numbers separated by commas",
+    },
+  ]);
+  assert.equal(text, "Answers:\n1. Which areas matter most?: Code review");
+
+  const camel = await ask({ questions: [{ ...cursor, multiSelect: true, allow_multiple: undefined }] }, { input: ["1,2"] });
+  assert.equal(camel.dialogs[0]!.method, "input");
+  assert.equal(camel.text, "Answers:\n1. Which areas matter most?: Setup and config; Code review");
+});
+
+test("prepareArguments folds the Cursor spellings before validation, so { label } options pass the schema", () => {
+  const fold = askQuestionTool.prepareArguments!;
+  assert.deepEqual(
+    fold({ questions: [{ question: "Q", options: [{ label: "a" }, { label: "b" }], multiSelect: true }] }),
+    { questions: [{ question: "Q", options: ["a", "b"], multi: true }] },
+  );
+  assert.deepEqual(fold({ questions: [{ question: "Q", header: "H", options: ["a"] }] }), { questions: [{ question: "Q", header: "H", options: ["a"] }] });
+});
