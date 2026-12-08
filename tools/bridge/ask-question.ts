@@ -38,6 +38,31 @@ export const AskQuestionParams = Type.Object({
 
 export type Question = Static<typeof QuestionSchema>;
 
+/** What a multi-choice reply names. */
+export interface MultiSelection {
+  /** The options picked, by 1-based number, in option order, each once. */
+  selected: number[];
+  /** What the user typed that names no option — out of range or not a number — as typed. */
+  rejected: string[];
+}
+
+/**
+ * Read the reply to a multi-choice question as option numbers: `"1,3,4"` with five options picks the
+ * 1st, 3rd and 4th. Tolerant on purpose — a person types this into a one-line box: commas (ASCII,
+ * full-width `，` or `、`), semicolons and spaces all separate, and the order of typing does not matter.
+ */
+export function parseMultiSelection(input: string, n: number): MultiSelection {
+  const selected = new Set<number>();
+  const rejected: string[] = [];
+  for (const token of input.split(/[\s,，、;；]+/)) {
+    if (token === "") continue;
+    const number = Number(token);
+    if (/^\d+$/.test(token) && number >= 1 && number <= n) selected.add(number);
+    else rejected.push(token);
+  }
+  return { selected: [...selected].sort((a, b) => a - b), rejected };
+}
+
 /** What the result keeps for renderers and scripts; `content` carries the compact text. */
 export interface AskQuestionDetails {
   outcome: "answered" | "cancelled" | "no-ui" | "subagent";

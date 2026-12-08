@@ -1,0 +1,29 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseMultiSelection } from "./ask-question.ts";
+
+test("parseMultiSelection reads a multi-choice reply as option numbers: 1,3,4 names the 1st, 3rd and 4th option", () => {
+  assert.deepEqual(parseMultiSelection("1,3,4", 5), { selected: [1, 3, 4], rejected: [] });
+});
+
+test("a single number picks one option", () => {
+  assert.deepEqual(parseMultiSelection("2", 3), { selected: [2], rejected: [] });
+});
+
+test("spaces and a full-width comma (，) are separators too, and the picks come back in option order however they were typed", () => {
+  assert.deepEqual(parseMultiSelection(" 3， 1 ", 3), { selected: [1, 3], rejected: [] });
+});
+
+test("a number typed twice is one pick", () => {
+  assert.deepEqual(parseMultiSelection("1,1,2", 3), { selected: [1, 2], rejected: [] });
+});
+
+test("an empty reply picks nothing — not cancelled, just none", () => {
+  assert.deepEqual(parseMultiSelection("", 4), { selected: [], rejected: [] });
+  assert.deepEqual(parseMultiSelection(" , ", 4), { selected: [], rejected: [] });
+});
+
+test("a number with no such option is reported, not thrown, and the valid picks still count", () => {
+  assert.deepEqual(parseMultiSelection("9", 3), { selected: [], rejected: ["9"] });
+  assert.deepEqual(parseMultiSelection("1,abc,0", 3), { selected: [1], rejected: ["abc", "0"] });
+});
