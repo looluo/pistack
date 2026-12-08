@@ -28,6 +28,9 @@ export class ProfileError extends Error {
   }
 }
 
+/** The host's full built-in tool set (`DEFAULT_TOOLS`), spelled out rather than left to a preset. */
+export const PROFILE_TOOLS = "read, bash, edit, write, grep, find, ls";
+
 /** Keys the host reads are snake_case; a camelCase key from the Upstream would be silently ignored. */
 const SNAKE_CASE = /^[a-z][a-z0-9_]*$/;
 

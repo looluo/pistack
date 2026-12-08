@@ -13,12 +13,9 @@
  * `pi install git:` puts packages; plan §2 #11). Under `load_skills: true` the catalog shows the
  * skill, so that claim goes.
  */
-import { cursorToPiKeys, generatedBy, ProfileError, renderFrontmatter, splitProfile, type ProfileText } from "./frontmatter.ts";
+import { cursorToPiKeys, generatedBy, PROFILE_TOOLS, ProfileError, renderFrontmatter, splitProfile, type ProfileText } from "./frontmatter.ts";
 
 export const POTETO_AGENT_PATH = "agents/poteto-agent.md";
-
-/** The host's full built-in tool set, spelled out rather than left to a preset. */
-export const PROFILE_TOOLS = "read, bash, edit, write, grep, find, ls";
 
 /** The Cursor fallback chain in the Upstream body runs from here (inclusive) … */
 const CURSOR_CHAIN_START = "With no path, before any other work, search `~/.cursor/plugins/`";
