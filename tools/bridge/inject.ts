@@ -14,6 +14,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BeforeAgentStartEvent, NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
+import { toSlashPath } from "./root.ts";
 
 /** `sections` key the host wraps as `<pstack>…</pstack>`. Must match `/^[a-z][a-z0-9_-]*$/`. */
 export const PSTACK_SECTION = "pstack";
@@ -29,14 +30,9 @@ export interface InjectionInput {
   packageRoot: string;
 }
 
-/** A path as the model should copy it into a shell or a `read` call: forward slashes on every platform. */
-function slashes(p: string): string {
-  return p.replace(/\\/g, "/");
-}
-
 /** Self-closing tag. Only `"` needs escaping; `&` and `<` stay literal so the model copies the path verbatim. */
 function tag(name: string, path: string): string {
-  return `<${name} path="${slashes(path).replaceAll('"', "&quot;")}"/>`;
+  return `<${name} path="${toSlashPath(path).replaceAll('"', "&quot;")}"/>`;
 }
 
 /** The blocks, in prompt order: models (when present), session dir, package root. */
