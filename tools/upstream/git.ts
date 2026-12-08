@@ -105,13 +105,70 @@ export function lsRemote(repo: string, extra: string[] = []): RemoteRef[] {
 }
 
 /** Default branch of `repo` as `refs/heads/<name>`, from `ls-remote --symref HEAD`. */
-export function remoteHeadBranch(repo: string): string | null {
+function remoteHead(repo: string): { sha: string | null; name: string | null } {
   const out = runGit(["ls-remote", "--symref", repo, "HEAD"]);
+  let sha: string | null = null;
+  let name: string | null = null;
   for (const line of out.split("\n")) {
-    const m = /^ref: (\S+)\s+HEAD$/.exec(line.trim());
-    if (m) return m[1];
+    const sym = /^ref: (\S+)\s+HEAD$/.exec(line.trim());
+    if (sym) name = sym[1];
+    const m = /^([0-9a-f]{40})\s+HEAD$/.exec(line.trim());
+    if (m) sha = m[1];
   }
-  return null;
+  return { sha, name };
+}
+
+export type MatchKind = "sha" | "ref" | "prefix";
+
+export interface ResolvedTarget {
+  /** Full 40-hex SHA. */
+  sha: string;
+  /** The remote ref that produced it (`refs/heads/main` for `latest`), if any. */
+  name: string | null;
+  /** How `to` was read: already a full SHA, a ref name / `latest`, or a unique SHA prefix. */
+  matched: MatchKind;
+}
+
+export class ResolveError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ResolveError";
+  }
+}
+
+/**
+ * Turn `<sha|latest|branch|tag|short-sha>` into a full SHA.
+ * A full SHA costs nothing; everything else is one `git ls-remote` round-trip.
+ */
+export function resolveTarget(repo: string, to: string): ResolvedTarget {
+  const want = to.trim();
+  if (/^[0-9a-f]{40}$/i.test(want)) {
+    return { sha: want.toLowerCase(), name: null, matched: "sha" };
+  }
+  if (want === "latest") {
+    const head = remoteHead(repo);
+    if (!head.sha) {
+      throw new ResolveError(`cannot resolve "latest": ${repo} has no commit at HEAD`);
+    }
+    return { sha: head.sha, name: head.name, matched: "ref" };
+  }
+  const refs = lsRemote(repo);
+  const byName = refs.filter((r) => r.ref === want || r.ref === `refs/heads/${want}` || r.ref === `refs/tags/${want}`);
+  if (byName.length > 0) {
+    return { sha: byName[0].sha, name: byName[0].ref, matched: "ref" };
+  }
+  if (/^[0-9a-f]{4,39}$/i.test(want)) {
+    const shas = [...new Set(refs.filter((r) => r.sha.startsWith(want.toLowerCase())).map((r) => r.sha))];
+    if (shas.length === 1) {
+      // Prefer a named branch over the anonymous HEAD entry when both point at the commit.
+      const named = refs.filter((r) => r.sha === shas[0] && r.ref !== "HEAD");
+      return { sha: shas[0], name: named[0]?.ref ?? null, matched: "prefix" };
+    }
+    if (shas.length > 1) {
+      throw new ResolveError(`"${want}" is ambiguous on ${repo}: ${shas.join(", ")}`);
+    }
+  }
+  throw new ResolveError(`"${want}" is not a ref or commit prefix on ${repo}`);
 }
 
 /** Write `git archive <ref>` (plain tar) to `tarFile`. */
