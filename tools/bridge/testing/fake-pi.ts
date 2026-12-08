@@ -114,6 +114,8 @@ export interface FakeDialog {
   title: string;
   options?: string[];
   placeholder?: string;
+  /** The `AbortSignal` the bridge handed the dialog, when it handed one. */
+  signal?: AbortSignal;
 }
 
 export interface FakeCtxOptions {
@@ -152,12 +154,12 @@ export function fakeCtx(opts: FakeCtxOptions = {}): FakeCtx {
     cwd,
     ui: {
       notify: (message: string, type?: "info" | "warning" | "error") => void notifications.push([message, type]),
-      select: async (title: string, options: string[]) => {
-        dialogs.push({ method: "select", title, options: [...options] });
+      select: async (title: string, options: string[], opts?: { signal?: AbortSignal }) => {
+        dialogs.push({ method: "select", title, options: [...options], ...(opts?.signal ? { signal: opts.signal } : {}) });
         return picks.length > 0 ? picks.shift() : undefined;
       },
-      input: async (title: string, placeholder?: string) => {
-        dialogs.push({ method: "input", title, placeholder });
+      input: async (title: string, placeholder?: string, opts?: { signal?: AbortSignal }) => {
+        dialogs.push({ method: "input", title, placeholder, ...(opts?.signal ? { signal: opts.signal } : {}) });
         return typed.length > 0 ? typed.shift() : undefined;
       },
       setWidget: (key: string, lines: string[] | undefined) => void widgets.push([key, lines === undefined ? undefined : [...lines]]),

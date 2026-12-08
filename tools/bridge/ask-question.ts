@@ -14,8 +14,9 @@
  *     the model — has to refuse;
  *   - no UI (`ctx.hasUI === false`, print / JSON mode): the model asks in plain text and waits.
  *
- * A dismissed dialog (Esc) is reported as `cancelled`, and the questions after it are not asked.
- * Public SDK API only (ADR 0004). `typebox` is the one runtime import; the host provides it.
+ * A dismissed dialog (Esc) or a stopped run is reported as `cancelled`, and the questions after it
+ * are not asked. Public SDK API only (ADR 0004). `typebox` is the one runtime import; the host
+ * provides it.
  */
 import type { AgentToolResult, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
@@ -65,7 +66,7 @@ export function parseMultiSelection(input: string, n: number): MultiSelection {
 
 /** What the result keeps for renderers and scripts; `content` carries the compact text. */
 export interface AskQuestionDetails {
-  /** `invalid` is the model's mistake (`isError`); `no-ui` and `subagent` mean no dialog was tried; `cancelled` means one was dismissed. */
+  /** `invalid` is the model's mistake (`isError`); `no-ui` and `subagent` mean no dialog was tried; `cancelled` means one went unanswered. */
   outcome: "answered" | "cancelled" | "invalid" | "no-ui" | "subagent";
   answers: QuestionAnswer[];
 }
@@ -126,7 +127,7 @@ function foldQuestion(question: unknown): unknown {
  * (`prepareArguments`, so `{ label }` options validate) and again in `execute` (extra properties pass
  * validation, so an alias would otherwise be silently ignored).
  */
-export function foldCursorSpellings(input: unknown): unknown {
+function foldCursorSpellings(input: unknown): unknown {
   if (typeof input !== "object" || input === null || !Array.isArray((input as { questions?: unknown }).questions)) return input;
   return { ...input, questions: (input as { questions: unknown[] }).questions.map(foldQuestion) };
 }
@@ -158,7 +159,8 @@ function answerLine(question: AskedQuestion, answer: QuestionAnswer): string {
   return `${question.index}. ${question.label}: ${value}`;
 }
 
-const CANCELLED_GUIDANCE = "The user dismissed the dialog. Do not answer for them: ask again, or go on without the answer.";
+const CANCELLED_GUIDANCE =
+  "Nobody answered: the dialog was dismissed or the run was stopped. Do not answer for the user: ask again, or go on without the answer.";
 
 /** `Answers:`, then one line per question — put to the user, or skipped after a dismissal — and a line of guidance when one was dismissed. */
 function formatAnswers(asked: readonly AskedQuestion[], answers: readonly QuestionAnswer[]): string {
@@ -192,15 +194,21 @@ function multiPlaceholder(question: AskedQuestion): string {
 /** What one dialog came back with: an answer, or nothing when the user dismissed it. */
 type Reply = { cancelled: true } | { cancelled: false; answer: QuestionAnswer };
 
+/** What the dialog helpers need of the context: its `ui`. */
 type Dialogs = Pick<ExtensionToolContext, "ui">;
 
-async function askSingle(ctx: Dialogs, question: AskedQuestion): Promise<Reply> {
-  const choice = await ctx.ui.select(question.label, question.options);
+/** The call's abort signal, when the host passed one: an open dialog is closed through it when the run stops. */
+type RunSignal = AbortSignal | undefined;
+
+const dialogOptions = (signal: RunSignal) => (signal ? { signal } : undefined);
+
+async function askSingle(ctx: Dialogs, question: AskedQuestion, signal: RunSignal): Promise<Reply> {
+  const choice = await ctx.ui.select(question.label, question.options, dialogOptions(signal));
   return choice === undefined ? { cancelled: true } : { cancelled: false, answer: { ...question.base, status: "answered", answer: choice } };
 }
 
-async function askMulti(ctx: Dialogs, question: AskedQuestion): Promise<Reply> {
-  const typed = await ctx.ui.input(multiTitle(question), multiPlaceholder(question));
+async function askMulti(ctx: Dialogs, question: AskedQuestion, signal: RunSignal): Promise<Reply> {
+  const typed = await ctx.ui.input(multiTitle(question), multiPlaceholder(question), dialogOptions(signal));
   if (typed === undefined) return { cancelled: true };
   const { selected, rejected } = parseMultiSelection(typed, question.options.length);
   return { cancelled: false, answer: { ...question.base, status: "answered", answers: selected.map((n) => question.options[n - 1]!), rejected } };
@@ -257,7 +265,7 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
   },
   executionMode: "sequential", // one dialog at a time
 
-  async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+  async execute(_toolCallId, params, signal, _onUpdate, ctx) {
     const asked = toAsked(params.questions);
     const problem = invalidCall(asked);
     if (problem) return { content: [{ type: "text", text: problem }], details: { outcome: "invalid", answers: [] }, isError: true };
@@ -269,14 +277,21 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
     if (!ctx.hasUI) return textResult(noUiText(asked), { outcome: "no-ui", answers: [] });
 
     const answers: QuestionAnswer[] = [];
+    // One dismissal ends the batch: the user is done answering.
+    const stopHere = (i: number) =>
+      answers.push(
+        { ...asked[i]!.base, status: "cancelled" },
+        ...asked.slice(i + 1).map((rest) => ({ ...rest.base, status: "not asked" as const })),
+      );
     for (const [i, question] of asked.entries()) {
-      const reply = question.multi ? await askMulti(ctx, question) : await askSingle(ctx, question);
+      // A stopped run must not open a dialog nobody could close (an open one is closed through the signal).
+      if (signal?.aborted) {
+        stopHere(i);
+        break;
+      }
+      const reply = question.multi ? await askMulti(ctx, question, signal) : await askSingle(ctx, question, signal);
       if (reply.cancelled) {
-        // One dismissal ends the batch: the user is done answering.
-        answers.push(
-          { ...question.base, status: "cancelled" },
-          ...asked.slice(i + 1).map((rest) => ({ ...rest.base, status: "not asked" as const })),
-        );
+        stopHere(i);
         break;
       }
       answers.push(reply.answer);

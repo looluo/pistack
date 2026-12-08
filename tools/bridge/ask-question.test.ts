@@ -11,6 +11,10 @@ const BUDGET = {
   options: ["large — xhigh reasoning", "medium — high reasoning", "small — medium reasoning"],
 };
 
+/** The line the model gets when nobody answered a dialog that was opened. */
+const NOBODY_ANSWERED =
+  "Nobody answered: the dialog was dismissed or the run was stopped. Do not answer for the user: ask again, or go on without the answer.";
+
 /** Call the tool as the host does, with a fresh `pi` and a scripted user; the dialogs and widgets come back with the result. */
 async function ask(params: unknown, user: FakeCtxOptions, signal?: AbortSignal) {
   const pi = fakePi();
@@ -159,7 +163,7 @@ test("a dismissed dialog (select answers undefined) is reported as cancelled, an
       "1. Budget: cancelled",
       "2. Scope?: not asked (cancelled)",
       "3. Style?: not asked (cancelled)",
-      "The user dismissed the dialog. Do not answer for them: ask again, or go on without the answer.",
+      NOBODY_ANSWERED,
     ].join("\n"),
   );
   assert.deepEqual(result.details, {
@@ -176,7 +180,36 @@ test("a dismissed multi-choice dialog is cancelled too, not an empty selection",
   const areas = { question: "Which areas matter most?", multi: true, options: ["a", "b"] };
   const { text, dialogs } = await ask({ questions: [areas] }, {});
   assert.deepEqual(dialogs, [{ method: "input", title: "Which areas matter most?\n1. a\n2. b\n\nReply with numbers separated by commas (e.g. 1,2).", placeholder: "1. a · 2. b — reply with numbers separated by commas" }]);
-  assert.equal(text, "Answers:\n1. Which areas matter most?: cancelled\nThe user dismissed the dialog. Do not answer for them: ask again, or go on without the answer.");
+  assert.equal(text, `Answers:\n1. Which areas matter most?: cancelled\n${NOBODY_ANSWERED}`);
+});
+
+test("a call whose run was already stopped opens no dialog, and reports the questions cancelled", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const { text, dialogs } = await ask(
+    { questions: [BUDGET, { question: "Scope?", options: ["repo", "package"] }] },
+    { select: ["large — xhigh reasoning"] },
+    controller.signal,
+  );
+
+  assert.deepEqual(dialogs, [], "an already-aborted signal never reaches a dialog: nobody could close it");
+  assert.equal(text, ["Answers:", "1. Budget: cancelled", "2. Scope?: not asked (cancelled)", NOBODY_ANSWERED].join("\n"));
+});
+
+test("each open dialog gets the call's AbortSignal, so Stop closes it instead of leaving it hanging", async () => {
+  const controller = new AbortController();
+  const { dialogs } = await ask(
+    { questions: [BUDGET, { question: "Areas?", options: ["a", "b"], multi: true }] },
+    { select: ["small — medium reasoning"], input: ["1"] },
+    controller.signal,
+  );
+  assert.deepEqual(
+    dialogs.map((dialog) => [dialog.method, dialog.signal]),
+    [
+      ["select", controller.signal],
+      ["input", controller.signal],
+    ],
+  );
 });
 
 test("Cursor's spellings work as they are: allow_multiple or multiSelect means multi, and options given as { label } objects are their labels", async () => {
