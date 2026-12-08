@@ -19,13 +19,18 @@
  *                 or in a session without a UI (`ask-question.ts`)
  *   todo_write    the todolist, replaced whole on every call: a `pstack:todo` session entry and the
  *                 `pstack-todo` widget above the editor (`todo-write.ts`)
+ *   pstack_models  read-only: the models the host can give a subagent, each with its thinking levels
+ *                 and pre-clamped per budget — what `setup-pstack` detects with, and where it reads
+ *                 `builtInEnabled` (`pstack-models.ts`)
  *
- * Ticket #8 adds the `pstack_models` tool next to them.
+ * Turning the built-ins on is a shell step the model runs for the user, `scripts/enable-builtins.mjs`
+ * at the package root: it merge-writes `agents/settings.json` in the agent dir.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { askQuestionTool } from "./ask-question.ts";
 import { disabledPromptLine, notifyIfDisabled, readBuiltInEnabled } from "./builtin.ts";
 import { applyBeforeAgentStart, buildInjectionBlocks } from "./inject.ts";
+import { pstackModelsTool } from "./pstack-models.ts";
 import { ensureProfiles } from "./profiles.ts";
 import { defaultSessionDir, packageRootFromModuleUrl, profileSourcesDir, resolveAgentDir } from "./root.ts";
 import { todoWriteTool } from "./todo-write.ts";
@@ -49,7 +54,9 @@ export default function pstackBridge(pi: ExtensionAPI): void {
     if (!warnedBuiltIns) warnedBuiltIns = notifyIfDisabled(ctx, builtInEnabled, agentDir);
   });
 
-  // The interaction tools (plan §7 rows 3–4): Cursor's AskQuestion and the todolist, on Pi's UI.
+  // The interaction tools (plan §7 rows 3–4): Cursor's AskQuestion and the todolist, on Pi's UI; and
+  // the read-only model listing `setup-pstack` starts with (plan §7 row 5).
   pi.registerTool(askQuestionTool);
   pi.registerTool(todoWriteTool(pi));
+  pi.registerTool(pstackModelsTool);
 }

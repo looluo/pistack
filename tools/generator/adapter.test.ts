@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../upstream/paths.ts";
+import { ENABLE_BUILTINS_PATH } from "./bridge.ts";
 import { ADAPTER_SOURCE } from "./manifest.ts";
 import { TERMS } from "./terms.ts";
 
@@ -89,8 +90,15 @@ const DECISIONS: readonly [string, string | RegExp][] = [
   ["Models: a role value", /^\| A role value `<provider>\/<modelId>:<thinking>`[^\n]*\| Pass it as `model` unchanged/m],
   ["setup-pstack: Step 0 pstack_models → builtInEnabled", /Step 0[^\n]*`pstack_models`[^\n]*`builtInEnabled`/],
   ["setup-pstack: ask_question to confirm, then merge-write ~/.pi/agent/agents/settings.json", /`ask_question`[^\n]*`~\/\.pi\/agent\/agents\/settings\.json`[^\n]*[Mm]erge/],
-  ["setup-pstack: detect with pstack_models", /Detect\.[^\n]*`pstack_models`/],
+  ["setup-pstack: on yes, run the package's script — quoted, since a path may hold spaces", /On yes, run `node "<pstack-root>\/scripts\/enable-builtins\.mjs"`/],
+  ["setup-pstack: the switch takes effect in the next session, not this one", /read when a session starts[^\n]*next session, not this one/],
+  ["setup-pstack: the script is a merge that keeps the host's other keys", /merge-writes `~\/\.pi\/agent\/agents\/settings\.json`[^\n]*`"builtInEnabled": true`[^\n]*`version`, `disabledBuiltIns`, `maxConcurrent`/],
+  ["setup-pstack: verify with pstack_models that the switch is on", /Call `pstack_models` once more and check that `builtInEnabled` is now `true`/],
+  ["setup-pstack: the manual fallback when the script cannot run", /If the script cannot run[^\n]*merge, never a replacement/],
+  ["setup-pstack: detect with pstack_models, never pi --list-models", /Detect\. Use `pstack_models`, never `pi --list-models`/],
   ["setup-pstack: budget large/medium/small → xhigh/high/medium, clamped", /`large` → `xhigh`, `medium` → `high`, `small` → `medium`[^\n]*clamp/],
+  ["setup-pstack: the tier is the model's pre-clamped tiers.<budget>, never above the budget", /`tiers`[^\n]*`tiers\.large`, `tiers\.medium`, `tiers\.small`[^\n]*at or below the budget[^\n]*never above/],
+  ["setup-pstack: a null tier means the role needs a choice", /`null` tier[^\n]*needs a choice/],
   ["setup-pstack: keep inherit-parent and auto", /Write\. Overwrite[^\n]*`inherit-parent` and `auto` stay as they are/m],
   ["setup-pstack: overwrite pstack-models.md keeping `# defaults: N` and `# budget`", /Overwrite[^\n]*`~\/\.pi\/agent\/pstack-models\.md`[^\n]*`# defaults: N`[^\n]*`# budget`/],
   ["setup-pstack: never write AGENTS.md or APPEND_SYSTEM.md", /[Nn]ever[^\n]*`AGENTS\.md`[^\n]*`APPEND_SYSTEM\.md`/],
@@ -119,7 +127,13 @@ test("every mapping the plan (§8) and ADR 0003 decided is in the adapter", () =
 });
 
 test("the adapter names the pi-agent-electron side of its core mappings", () => {
-  for (const name of ["pstack-worker", "explore", "/skill:", "pstack_models", "parentSession"]) {
+  for (const name of ["pstack-worker", "explore", "/skill:", "pstack_models", "parentSession", "enable-builtins.mjs", "thinkingLevels", "tiers"]) {
     assert.ok(adapter.includes(name), `mentions ${name}`);
   }
+});
+
+test("setup-pstack's Step 0 names the script by the path the generator really emits it to", () => {
+  // The Adapter is copied into the tree next to `scripts/`; a renamed script would break Step 0.
+  assert.ok(existsSync(join(REPO_ROOT, "tools", "bridge", ...ENABLE_BUILTINS_PATH.split("/"))), "the source the generator copies");
+  assert.ok(adapter.includes(`\`node "<pstack-root>/${ENABLE_BUILTINS_PATH}"\``), `the adapter says node "<pstack-root>/${ENABLE_BUILTINS_PATH}"`);
 });

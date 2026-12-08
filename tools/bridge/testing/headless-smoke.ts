@@ -1,8 +1,8 @@
 /**
  * Headless smoke for a build tree: load it the way the host does — with the pi SDK's own
  * `DefaultResourceLoader` (jiti, SDK aliasing) — then fire the bridge's `before_agent_start`
- * handler once with a stand-in context and show what it changed, and call its two tools the way
- * the host would. No Electron, no TTY, no LLM.
+ * handler once with a stand-in context and show what it changed, call its three tools the way the
+ * host would, and run the one script the tree ships. No Electron, no TTY, no LLM.
  *
  *   PI_CODING_AGENT_DIR=<scratch agent dir> node tools/bridge/testing/headless-smoke.ts [<build dir>] [<cwd>]
  *
@@ -12,23 +12,33 @@
  *     and returns nothing — no `systemPrompt` key;
  *   - with built-ins off (a fresh scratch dir): one warning, once; profiles are self-written when
  *     the tree ships `agents/*.md`;
- *   - `ask_question` and `todo_write` are registered, with object parameter schemas, and run under
- *     the loader's module mapping (so the host-provided `typebox` resolved): a scripted `select`
- *     answer comes back, a subagent and a session without UI get text and open nothing, a forked
- *     session still asks, and the todo list lands as a `pstack:todo` entry and as widget lines.
+ *   - `ask_question`, `todo_write` and `pstack_models` are registered, with object parameter
+ *     schemas, and run under the loader's module mapping (so the host-provided `typebox` and
+ *     `pi-ai` resolved): a scripted `select` answer comes back, a subagent and a session without
+ *     UI get text and open nothing, a forked session still asks, the todo list lands as a
+ *     `pstack:todo` entry and as widget lines, and `pstack_models` answers the clamped shape for a
+ *     scripted registry;
+ *   - `scripts/enable-builtins.mjs` is in the tree and runs under plain `node` against the scratch
+ *     agent dir: it creates `agents/settings.json` with `builtInEnabled: true`, a second run
+ *     changes nothing, and `pstack_models` reports the switch — then the scratch dir is put back.
  *
  * Safety: the bridge writes into the agent dir, so the script refuses to run without
  * PI_CODING_AGENT_DIR or when it is the real `~/.pi/agent`. Redirect HOME / USERPROFILE into the
  * scratch dir as well, so nothing the SDK resolves from the home directory lands outside it.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, BeforeAgentStartEvent, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { ENABLE_BUILTINS_PATH } from "../../generator/bridge.ts";
 import { BRIDGE_PATH } from "../../generator/manifest.ts";
+import { SUBAGENT_SETTINGS_REL } from "../builtin.ts";
 import { PSTACK_SECTION } from "../inject.ts";
+import { BUDGET_TIERS } from "../pstack-models.ts";
 import { PROFILE_FILES } from "../profiles.ts";
+import { defaultSessionDir, toSlashPath } from "../root.ts";
 
 // Not re-exported by the package root; read from the SDK's dist next to its entry, as the host does.
 const sdkCore = new URL("./core/", import.meta.resolve("@earendil-works/pi-coding-agent"));
@@ -37,6 +47,15 @@ const { buildSystemPrompt, normalizeBuildSystemPromptOptions } = await import(ne
 function fail(message: string): never {
   console.error(`headless-smoke: ${message}`);
   process.exit(1);
+}
+
+/** JSON, or `undefined` when the text is not (a tool's error text). */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 const agentDir = process.env.PI_CODING_AGENT_DIR;
@@ -88,11 +107,29 @@ runtime.appendEntry = (customType: string, data?: unknown) => void entries.push(
 
 const uiCalls: string[] = [];
 
+/**
+ * The registry as the host reports it with the credentials of this machine: a scripted list, so
+ * the smoke needs none. Only `getAvailable` exists — the tool must never look elsewhere.
+ */
+const MODELS = [
+  { id: "glm-5", provider: "zhipu", reasoning: true, thinkingLevelMap: { xhigh: "max" } },
+  { id: "claude-opus-5-5", provider: "anthropic", reasoning: true },
+  { id: "gpt-5-mini", provider: "openai", reasoning: false },
+];
+
+/** What `pstack_models` must answer for {@link MODELS}: sorted ids, the host's levels, each budget pre-clamped. */
+const EXPECTED_MODELS = [
+  { id: "anthropic/claude-opus-5-5", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
+  { id: "openai/gpt-5-mini", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
+  { id: "zhipu/glm-5", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
+];
+
 /** A stand-in tool context: every `ctx.ui` call is logged; `select` answers with `answer`, `input` is dismissed. */
 function toolCtx(user: { hasUI?: boolean; parentSession?: string; forked?: boolean }, answer?: string): ExtensionToolContext {
   return {
     hasUI: user.hasUI ?? true,
     cwd,
+    modelRegistry: { getAvailable: () => [...MODELS] },
     ui: {
       select: async (title: string, options: string[]) => {
         uiCalls.push(`select(${JSON.stringify(title)}, ${options.length} options)`);
@@ -151,7 +188,40 @@ const runs = {
   "ask_question, in a fork": await call("ask_question", budget, { parentSession: "source.jsonl", forked: true }, BUDGET_OPTIONS[2]),
   "ask_question, without a UI": await call("ask_question", budget, { hasUI: false }, BUDGET_OPTIONS[1]),
   "todo_write": await call("todo_write", { items: TODOLIST }, {}),
+  "pstack_models, built-ins off": await call("pstack_models", {}, {}),
 };
+// ---- The script `setup-pstack` runs: plain `node` against the scratch agent dir, as the model's shell would ----
+const settingsFile = join(agentDir, ...SUBAGENT_SETTINGS_REL.split("/"));
+const settingsBefore = existsSync(settingsFile) ? readFileSync(settingsFile, "utf8") : null;
+const script = join(buildDir, ...ENABLE_BUILTINS_PATH.split("/"));
+const scriptRuns: { code: number | null; out: string; err: string }[] = [];
+const runScript = (...args: string[]) => {
+  const run = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, PI_CODING_AGENT_DIR: agentDir } });
+  scriptRuns.push({ code: run.status, out: run.stdout, err: run.stderr });
+  return run;
+};
+// Start from a file as the host leaves it — the user's own keys next to a switch that is off — so the
+// merge has something to keep. (The handler above already ran against the scratch dir as it was.)
+mkdirSync(dirname(settingsFile), { recursive: true });
+writeFileSync(settingsFile, JSON.stringify({ version: 1, disabledBuiltIns: ["plan"], maxConcurrent: 4, builtInEnabled: false }));
+const shipped = existsSync(script);
+if (shipped) runScript();
+const settingsMerged = readFileSync(settingsFile, "utf8");
+if (shipped) runScript(); // idempotent
+const settingsAfterSecond = readFileSync(settingsFile, "utf8");
+const modelsAfter = shipped ? await call("pstack_models", {}, {}) : { text: "", isError: true, ui: [] };
+// Put the scratch dir back, so the smoke can run again against it: what was there before is restored.
+if (settingsBefore === null) rmSync(settingsFile, { force: true });
+else writeFileSync(settingsFile, settingsBefore);
+
+interface Settings {
+  builtInEnabled?: unknown;
+  version?: unknown;
+  disabledBuiltIns?: unknown;
+  maxConcurrent?: unknown;
+}
+const settingsOf = (text: string): Settings | undefined => parseJson(text) as Settings | undefined;
+
 const registered = [...(tools?.keys() ?? [])].sort();
 const parameters = Object.fromEntries(
   [...(tools ?? [])].map(([name, { definition }]) => [name, Object.keys((definition.parameters as { properties?: object }).properties ?? {})]),
@@ -177,6 +247,7 @@ console.log(
       profilesShipped: PROFILE_FILES.filter((name) => existsSync(join(buildDir, "agents", name))),
       notifications,
       tools: { registered, parameters, runs, entries },
+      script: { path: ENABLE_BUILTINS_PATH, shipped, runs: scriptRuns, settingsMerged, settingsAfterSecond },
     },
     null,
     2,
@@ -188,6 +259,7 @@ const inSubagent = runs["ask_question, in a subagent"]!;
 const inFork = runs["ask_question, in a fork"]!;
 const withoutUi = runs["ask_question, without a UI"]!;
 const wrote = runs["todo_write"]!;
+const listed = runs["pstack_models, built-ins off"]!;
 
 const checks: [string, boolean][] = [
   ["no extension errors", errors.length === 0],
@@ -197,10 +269,10 @@ const checks: [string, boolean][] = [
   ["<pstack> section injected and rendered by the SDK", section !== undefined && rendered.includes(`<${PSTACK_SECTION}>`)],
   ["session dir and root blocks present", section?.includes("<pstack-session-dir path=") === true && section.includes("<pstack-root path=") === true],
   ["built-ins off: warned once", notifications.length === 1 && notifications[0]!.type === "warning"],
-  ["ask_question and todo_write registered", JSON.stringify(registered) === JSON.stringify(["ask_question", "todo_write"])],
+  ["ask_question, todo_write and pstack_models registered", JSON.stringify(registered) === JSON.stringify(["ask_question", "pstack_models", "todo_write"])],
   [
     "tool parameters are object schemas (the host's typebox resolved under the loader)",
-    parameters["ask_question"]?.join() === "questions" && parameters["todo_write"]?.join() === "items",
+    parameters["ask_question"]?.join() === "questions" && parameters["todo_write"]?.join() === "items" && parameters["pstack_models"]?.join() === "",
   ],
   [
     "ask_question: the selected option flows back to the model",
@@ -219,6 +291,35 @@ const checks: [string, boolean][] = [
     "todo_write: a pstack:todo entry and the widget lines",
     JSON.stringify(entries) === JSON.stringify([['pstack:todo', TODOLIST]]) && wrote.ui[0] === 'setWidget(pstack-todo, ["[x] Frame","[>] Fan out","[ ] Cross-judge"])',
   ],
+  // The levels come from pi-ai's own rule under the loader: had the import not resolved, nothing above would have loaded.
+  [
+    "pstack_models: compact JSON with sorted credentialed models, the host's levels and pre-clamped tiers (the host's pi-ai resolved under the loader)",
+    JSON.stringify(parseJson(listed.text)) ===
+      JSON.stringify({
+        sessionDir: toSlashPath(defaultSessionDir(cwd, agentDir)), // not persisted: the cwd's default, as the handler injects it
+        builtInEnabled: false,
+        agentDir: toSlashPath(agentDir),
+        budgetTiers: BUDGET_TIERS,
+        models: EXPECTED_MODELS,
+      }) &&
+      listed.ui.length === 0 &&
+      listed.isError === false,
+  ],
+  ["scripts/enable-builtins.mjs is in the build", shipped],
+  [
+    "enable-builtins.mjs: turned the built-ins on and kept version, disabledBuiltIns and maxConcurrent; a second run changed nothing",
+    scriptRuns[0]?.code === 0 &&
+      settingsOf(settingsMerged)?.builtInEnabled === true &&
+      settingsOf(settingsMerged)?.version === 1 &&
+      settingsOf(settingsMerged)?.maxConcurrent === 4 &&
+      Array.isArray(settingsOf(settingsMerged)?.disabledBuiltIns) &&
+      JSON.stringify(settingsOf(settingsMerged)?.disabledBuiltIns) === '["plan"]' &&
+      scriptRuns[1]?.code === 0 &&
+      /nothing written/.test(scriptRuns[1]?.out ?? "") &&
+      settingsAfterSecond === settingsMerged &&
+      scriptRuns.every((run) => run.err === ""),
+  ],
+  ["pstack_models after the script: builtInEnabled is true", settingsOf(modelsAfter.text)?.builtInEnabled === true],
 ];
 for (const [name, ok] of checks) console.log(`${ok ? "ok  " : "FAIL"} ${name}`);
 if (checks.some(([, ok]) => !ok)) process.exitCode = 1;

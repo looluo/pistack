@@ -12,7 +12,8 @@ import { checkExecBitsOnDisk, main } from "./execbits-check.ts";
 import { ADAPTER_SOURCE } from "./manifest.ts";
 import { createGeneratorFixture } from "./testing/fixture.ts";
 import type { GeneratorFixture } from "./testing/fixture.ts";
-import { EXEC_FILE, PLAIN_FILE } from "./testing/fixture.ts";
+import { EXPECTED_FILES, EXEC_FILE, PLAIN_FILE } from "./testing/fixture.ts";
+import { scanTree } from "./testing/scan.ts";
 import type { ExecMode, TreeFile } from "./tree.ts";
 import { writeTree } from "./tree.ts";
 
@@ -143,14 +144,16 @@ test("main() on Windows says it is skipped and exits 0, reading neither the Lock
   assert.match(out[0]!, /^execbits: skipped on Windows/);
 });
 
-test("main() exits 0 for the tree buildTree wrote, and 1 naming the file once a mode on disk differs", { skip: !posix }, (t) => {
+test("main() exits 0 for the tree the generator wrote, and 1 naming the file once a mode on disk differs", { skip: !posix }, (t) => {
   const b = built(t);
   const fresh = capture(() => main(options(b)));
   assert.equal(fresh.result, 0, fresh.err.join("\n"));
   assert.deepEqual(fresh.err, []);
-  // 19 files as `npm run build` writes them for this fixture (15 copied and generated, the adapter, 3 Profiles);
-  // two are 100755 upstream: run.sh and worktree-audit.sh.
-  assert.deepEqual(fresh.out, ["execbits: 19 files, 2 executable; on-disk modes match the build tree"]);
+  // Every file on disk — counted by an independent walk — was compared, and the two the fixture's
+  // git holds as 100755 (run.sh, worktree-audit.sh) are the executables.
+  const onDisk = scanTree(b.outDir).length;
+  assert.deepEqual(fresh.out, [`execbits: ${onDisk} files, 2 executable; on-disk modes match the build tree`]);
+  assert.ok(onDisk >= EXPECTED_FILES.length, `the fixture tree is on disk (${onDisk} files)`); // never a vacuous "0 files"
 
   const script = at(b.outDir, EXEC_FILE);
   chmodSync(script, 0o644);

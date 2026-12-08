@@ -19,6 +19,7 @@ test("renderManifest renders the Pi package manifest as exact JSON", () => {
   "version": "0.15.51-pi.1",
   "type": "module",
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "typebox": "*"
   },
   "pi": {
@@ -64,6 +65,7 @@ test("runtimeImports names the bare packages a module loads at run time, and not
 
 test("peerDependencies are exactly the host-provided packages the bridge imports at runtime, each as a \"*\" range", () => {
   const imported = new Set(bridgeFiles(defaultBridgeDir()).flatMap((file) => runtimeImports(file.bytes.toString("utf8"))));
+  assert.deepEqual([...imported].sort(), ["@earendil-works/pi-ai", "typebox"], "typebox for the schemas, pi-ai for the thinking levels");
   assert.deepEqual([...imported].sort(), Object.keys(PEER_DEPENDENCIES).sort());
   for (const [name, range] of Object.entries(PEER_DEPENDENCIES)) {
     assert.equal(range, "*");

@@ -54,14 +54,26 @@ test("the entry registers before_agent_start and puts the three blocks into syst
   assert.deepEqual(readdirSync(join(agentDir, "agents")), ["settings.json"], "this source repo ships no profiles, so none are written");
 });
 
-test("the entry registers the two interaction tools next to the handler: ask_question, then todo_write", (t) => {
+test("the entry registers the three tools next to the handler: ask_question, todo_write, pstack_models", (t) => {
   const agentDir = tempAgentDir(t);
   const pi = load(t, agentDir);
   assert.deepEqual(
     pi.tools.map((tool) => tool.name),
-    ["ask_question", "todo_write"],
+    ["ask_question", "todo_write", "pstack_models"],
   );
   assert.equal(pi.registered.filter(([name]) => name === "before_agent_start").length, 1, "the handler from #6 stays");
+});
+
+test("pstack_models, reached through the entry, reads the entry's agent dir and the session's registry", async (t) => {
+  const agentDir = tempAgentDir(t);
+  const pi = load(t, agentDir);
+  const user = fakeCtx({ cwd: CWD, models: [{ provider: "anthropic", id: "claude-opus-5-5", reasoning: true }] });
+
+  const report = JSON.parse(textOf(await runTool(pi, "pstack_models", {}, user.ctx)));
+  assert.equal(report.agentDir, slashes(agentDir));
+  assert.equal(report.sessionDir, `${slashes(agentDir)}/sessions/${SLUG}`, "the same default the handler injects");
+  assert.equal(report.builtInEnabled, false);
+  assert.deepEqual(report.models, [{ id: "anthropic/claude-opus-5-5", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } }]);
 });
 
 test("the tools are wired to the entry's own pi: todo_write appends its entry through it, and ask_question answers through the session's ui", async (t) => {
@@ -85,7 +97,8 @@ test("the host's session directory is reported as-is when it has one", async (t)
   const event = hostEvent(CWD);
   await pi.handler("before_agent_start")(event, ctx);
   assert.match(event.systemPromptOptions.sections[PSTACK_SECTION]!, /<pstack-session-dir path="D:\/elsewhere\/sessions"\/>/);
-  assert.ok(!event.systemPromptOptions.sections[PSTACK_SECTION]!.includes("pstack-models"));
+  // The block is absent (checked by its tag: a worktree path may itself contain "pstack-models").
+  assert.ok(!event.systemPromptOptions.sections[PSTACK_SECTION]!.includes("<pstack-models"));
 });
 
 test("built-ins off (the host default): one extra line says Agent is unavailable, and the user is warned once per session", async (t) => {

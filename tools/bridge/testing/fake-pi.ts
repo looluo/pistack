@@ -1,8 +1,9 @@
 /**
  * Test doubles for the bridge entry: a `pi` that records `on(name, handler)`, `registerTool` and
  * `appendEntry`; a `ctx` with the fields the handlers and tools read — scripted dialog answers,
- * widget and notification spies; a session header — and an agent dir in a temp folder, never the
- * real `~/.pi/agent`.
+ * widget and notification spies, a session header, a model registry answering `getAvailable()` with
+ * the models a test scripts (`models`; `noRegistry` for a host that exposes none) — and an agent
+ * dir in a temp folder, never the real `~/.pi/agent`.
  *
  * The entry reads the agent dir from `PI_CODING_AGENT_DIR` at call time, so a test only has to set
  * that variable ({@link useEnv}) before loading the entry and calling the handler.
@@ -108,6 +109,15 @@ export function hostOptions(cwd: string): NormalizedBuildSystemPromptOptions {
   };
 }
 
+/** A model as the scripted registry lists it: the two fields the host's thinking-level rule reads (`pi-ai` `getSupportedThinkingLevels`). */
+export interface FakeModel {
+  provider: string;
+  id: string;
+  reasoning: boolean;
+  /** Maps pi levels to provider values; `null` marks a level unsupported, a missing `xhigh`/`max` means unsupported too. */
+  thinkingLevelMap?: Record<string, string | null>;
+}
+
 /** One dialog as the host shows it: a `select` with its options, or an `input` with its placeholder. */
 export interface FakeDialog {
   method: "select" | "input";
@@ -133,9 +143,15 @@ export interface FakeCtxOptions {
   select?: (string | undefined)[];
   /** What the user types, per `ui.input` call in order; a dismissed dialog when the list runs out. */
   input?: (string | undefined)[];
+  /** What `ctx.modelRegistry.getAvailable()` answers: the host's list of the models with working credentials. */
+  models?: FakeModel[];
+  /** A host too old to expose a model registry to extensions: `ctx.modelRegistry` is absent altogether. */
+  noRegistry?: boolean;
 }
 
 export interface FakeCtx {
+  /** Every `modelRegistry` call the tools made, by method name. */
+  registryCalls: string[];
   /** The double, typed as the real context for handler calls. */
   ctx: ExtensionContext;
   /** Every `ctx.ui.notify(message, type)` in order. */
@@ -153,10 +169,26 @@ export function fakeCtx(opts: FakeCtxOptions = {}): FakeCtx {
   const widgets: [string, string[] | undefined][] = [];
   const picks = [...(opts.select ?? [])];
   const typed = [...(opts.input ?? [])];
+  const registryCalls: string[] = [];
   const cwd = opts.cwd ?? process.cwd();
   const ctx = {
     hasUI: opts.hasUI ?? true,
     cwd,
+    // Only credentialed models are "available"; `getAll` is there to prove a tool does not read it.
+    ...(opts.noRegistry
+      ? {}
+      : {
+          modelRegistry: {
+            getAvailable: () => {
+              registryCalls.push("getAvailable");
+              return [...(opts.models ?? [])];
+            },
+            getAll: () => {
+              registryCalls.push("getAll");
+              return [...(opts.models ?? []), { provider: "openai", id: "gpt-never-credentialed", reasoning: true }];
+            },
+          },
+        }),
     ui: {
       notify: (message: string, type?: "info" | "warning" | "error") => void notifications.push([message, type]),
       select: async (title: string, options: string[], opts?: { signal?: AbortSignal }) => {
@@ -192,7 +224,7 @@ export function fakeCtx(opts: FakeCtxOptions = {}): FakeCtx {
           : [],
     },
   };
-  return { ctx: ctx as unknown as ExtensionContext, notifications, dialogs, widgets };
+  return { ctx: ctx as unknown as ExtensionContext, notifications, dialogs, widgets, registryCalls };
 }
 
 /** Call a registered tool the way the host does; `ctx` is a {@link fakeCtx} double. */

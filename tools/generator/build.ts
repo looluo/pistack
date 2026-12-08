@@ -3,8 +3,9 @@
  *
  *   load     bytes + modes of skills/, docs/guide/, LICENSE from the bare cache at `lock.ref`
  *   transform  in-place rewrites of the loaded files (adapter injection, link rewrites, profiles: #3–#5)
- *   emit     manifest, CHANGELOG, README, and the bridge modules (tools/bridge/ → extensions/),
- *            which may import at run time only the host-provided packages the manifest names as peers;
+ *   emit     manifest, CHANGELOG, README, the bridge modules (tools/bridge/ → extensions/),
+ *            which may import at run time only the host-provided packages the manifest names as peers,
+ *            and the bridge's script (tools/bridge/scripts/enable-builtins.mjs → scripts/);
  *            write everything sorted to `outDir`
  *
  * `buildTree` is a pure function of (Lock, bare cache, bridge sources): no timestamps, no host paths in the
@@ -19,7 +20,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lock } from "../upstream/lock.ts";
 import { bareRepoPath, hasCommit } from "../upstream/git.ts";
-import { assertBridgeImportsDeclared, bridgeFiles, defaultBridgeDir } from "./bridge.ts";
+import { assertBridgeImportsDeclared, bridgeFiles, bridgeScriptFile, defaultBridgeDir } from "./bridge.ts";
 import { BuildError } from "./error.ts";
 import {
   CHANGELOG_PATH,
@@ -58,7 +59,7 @@ export interface PlanTreeOptions {
   lock: Lock;
   /** Directory holding the bare cache `upstream.git` — the authority for bytes and modes. */
   cacheDir: string;
-  /** The Bridge's sources (`tools/bridge/` in this repo), copied verbatim into `extensions/`. Default: `defaultBridgeDir()`. */
+  /** The Bridge's sources (`tools/bridge/` in this repo): its modules copied verbatim into `extensions/`, its `scripts/enable-builtins.mjs` into `scripts/`. Default: `defaultBridgeDir()`. */
   bridgeDir?: string;
   /** Pipeline steps applied to the copied Upstream files, in order. Default: copy verbatim. */
   transform?: Transform;
@@ -139,11 +140,12 @@ export function planTree(opts: PlanTreeOptions): TreeFile[] {
   assertCache(bare, lock.ref);
   const bridge = bridgeFiles(opts.bridgeDir ?? defaultBridgeDir());
   assertBridgeImportsDeclared(bridge, PEER_DEPENDENCIES);
+  const script = bridgeScriptFile(opts.bridgeDir ?? defaultBridgeDir());
 
   const copied = loadUpstreamFiles(cacheDir, lock.ref);
   const ctx: BuildContext = { lock, cacheDir };
   const transformed = opts.transform ? opts.transform(copied, ctx) : copied;
-  const files = sortByPath([...transformed, ...generatedFiles(lock), ...bridge]);
+  const files = sortByPath([...transformed, ...generatedFiles(lock), ...bridge, script]);
   const seen = new Set<string>();
   for (const f of files) {
     if (seen.has(f.path)) throw new BuildError(`duplicate path in build tree: ${f.path}`);

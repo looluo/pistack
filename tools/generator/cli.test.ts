@@ -9,6 +9,7 @@ import { ensureProfiles } from "../bridge/profiles.ts";
 import { writeLock } from "../upstream/lock.ts";
 import { REPO_ROOT } from "../upstream/paths.ts";
 import { FIXTURE_VERSION, SKILL_TEXT } from "./testing/fixture.ts";
+import { ENABLE_BUILTINS_PATH } from "./bridge.ts";
 import { paths, scanTree } from "./testing/scan.ts";
 import { main } from "./cli.ts";
 import { createGeneratorFixture } from "./testing/fixture.ts";
@@ -81,8 +82,8 @@ test("main() runs the whole pipeline: adapter copied byte for byte, adapter line
 
   // The summary names what was done.
   assert.equal(out.length, 2, out.join("\n"));
-  // 10 files from the fixture's Upstream, the adapter, 3 Profiles, 3 generated text files, the bridge stand-in's 2 modules.
-  assert.match(out[0], new RegExp(`^build: pistack ${FIXTURE_VERSION}-pi.1 -> .+ \\(19 files, 2 executable\\)$`));
+  // 10 files from the fixture's Upstream, the adapter, 3 Profiles, 3 generated text files, the bridge stand-in's 2 modules and its script.
+  assert.match(out[0], new RegExp(`^build: pistack ${FIXTURE_VERSION}-pi.1 -> .+ \\(20 files, 2 executable\\)$`));
   assert.equal(
     out[1],
     `build: 2 skills, 1 SKILL.md with the adapter line; 1 link points at ${REPO}/blob/${fx.lock.ref.slice(0, 7)}/pstack/…; worktree-audit.sh reads Pi sessions`,
@@ -139,6 +140,7 @@ test("the whole tree is exactly the copied files plus the adapter and the three 
     "extensions/helper.ts",
     "extensions/pstack-bridge.ts",
     "package.json",
+    ENABLE_BUILTINS_PATH,
     "skills/alpha/SKILL.md",
     "skills/alpha/scripts/lib.ts",
     "skills/alpha/scripts/run.sh",
@@ -168,8 +170,12 @@ test("main() ships the real bridge: every non-test tools/bridge/*.ts byte-identi
     }
   }
   for (const name of readdirSync(bridgeDir)) {
-    if (name.endsWith(".test.ts") || name === "testing") assert.ok(!existsSync(join(outDir, "extensions", name)), `${name} is not shipped`);
+    if (name.endsWith(".test.ts") || name === "testing" || name === "scripts") assert.ok(!existsSync(join(outDir, "extensions", name)), `${name} is not shipped under extensions/`);
   }
+  // The script `setup-pstack` runs sits at the tree root, byte for byte, with nothing else from scripts/.
+  const scripts = fileURLToPath(new URL("../bridge/scripts/", import.meta.url));
+  assert.deepEqual(paths(scanTree(outDir)).filter((p) => p.startsWith("scripts/")), ["scripts/enable-builtins.mjs"]);
+  assert.ok(readFileSync(join(outDir, "scripts", "enable-builtins.mjs")).equals(readFileSync(join(scripts, "enable-builtins.mjs"))), "scripts/enable-builtins.mjs is the source");
 });
 
 test("the Profiles main() emits satisfy the bridge's self-write contract: written once, then a user's edits are kept", (t) => {

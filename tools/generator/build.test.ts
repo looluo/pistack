@@ -1,10 +1,11 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { git } from "../upstream/testing/fixture.ts";
+import { bridgeFiles, bridgeScriptFile, defaultBridgeDir } from "./bridge.ts";
 import { BuildError, buildTree } from "./build.ts";
 import type { BuildTreeResult } from "./build.ts";
 import type { TreeFile } from "./tree.ts";
@@ -14,8 +15,10 @@ import {
   BRIDGE_ENTRY_TEXT,
   BRIDGE_HELPER_TEXT,
   BRIDGE_NOT_SHIPPED,
+  BRIDGE_SCRIPT_TEXT,
   CRLF_BYTES,
   CRLF_FILE,
+  ENABLE_BUILTINS_PATH,
   EXEC_FILE,
   EXPECTED_FILES,
   EXCLUDED,
@@ -63,7 +66,7 @@ test("buildTree writes a Pi package root: manifest, skills, guide and LICENSE, a
       name: "pistack",
       version: `${FIXTURE_VERSION}-pi.1`,
       type: "module",
-      peerDependencies: { typebox: "*" },
+      peerDependencies: { "@earendil-works/pi-ai": "*", typebox: "*" },
       pi: { extensions: ["./extensions/pstack-bridge.ts"], skills: ["./skills"], changelogPath: "./CHANGELOG.md" },
     },
     "manifest carries no dependencies: the host-provided packages are \"*\" peers",
@@ -85,9 +88,45 @@ test("Automations, assets, .cursor-plugin, plugin.json and the rest of pstack/ s
   for (const rel of EXCLUDED) {
     assert.ok(!written.includes(rel.replace(/^pstack\//, "")), `${rel} is excluded`);
   }
-  for (const dir of ["automations", "assets", ".cursor-plugin", "agents", "scripts"]) {
+  for (const dir of ["automations", "assets", ".cursor-plugin", "agents"]) {
     assert.ok(!existsSync(join(outDir, dir)), `no ${dir}/ in the tree`);
   }
+  // The Upstream's top-level scripts/ (its generator, `scripts/tool.sh`) stays out; the one script
+  // in the tree is the bridge's own, under the same name.
+  assert.deepEqual(readdirSync(join(outDir, "scripts")), ["enable-builtins.mjs"]);
+});
+
+test("the bridge's script ships as scripts/enable-builtins.mjs: byte-identical to tools/bridge/scripts/, mode 644, nothing else from scripts/", () => {
+  const fx = fixture();
+  const outDir = join(fx.root, "build-script");
+  const { execBits } = build(fx, outDir);
+  assert.equal(read(outDir, ENABLE_BUILTINS_PATH).toString("utf8"), BRIDGE_SCRIPT_TEXT, "verbatim");
+  assert.equal(execBits[ENABLE_BUILTINS_PATH], 0o644, "run through node, never executed directly");
+  for (const name of ["enable-builtins.d.mts", "enable-builtins.test.ts"]) {
+    assert.ok(!existsSync(join(outDir, "scripts", name)), `${name} is not shipped`);
+  }
+
+  // The real one: what `setup-pstack` tells the model to run is exactly the source file.
+  const real = bridgeScriptFile(defaultBridgeDir());
+  assert.equal(real.path, ENABLE_BUILTINS_PATH);
+  assert.equal(real.mode, 0o644);
+  assert.ok(real.bytes.equals(readFileSync(join(defaultBridgeDir(), "scripts", "enable-builtins.mjs"))), "byte-identical to the source");
+  assert.ok(real.bytes.toString("utf8").includes("export function mergeBuiltInEnabled"), "and it is the script, not a placeholder");
+  assert.ok(!bridgeFiles(defaultBridgeDir()).some((file) => file.path === `extensions/${ENABLE_BUILTINS_PATH}`), "scripts/ are not bridge modules");
+});
+
+test("a bridge directory without scripts/enable-builtins.mjs fails the build with the fix named, before anything is written", (t) => {
+  const fx = fixture();
+  const bridgeDir = join(fx.root, "bridge-no-script");
+  mkdirSync(bridgeDir);
+  writeFileSync(join(bridgeDir, "pstack-bridge.ts"), BRIDGE_ENTRY_TEXT);
+  t.after(() => rmSync(bridgeDir, { recursive: true, force: true }));
+  const outDir = join(fx.root, "build-no-script");
+  assert.throws(
+    () => buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir }),
+    (err: unknown) => err instanceof BuildError && /enable-builtins\.mjs/.test(err.message) && /tools\/bridge\/scripts/.test(err.message),
+  );
+  assert.ok(!existsSync(outDir));
 });
 
 test("the bridge ships as extensions/: every non-test module verbatim, the entry path the manifest names, so relative imports resolve in the tree", () => {
@@ -162,7 +201,7 @@ test("no host path and no Windows separator appears in any generated file or in 
   const outDir = join(fx.root, "build-f");
   const { execBits } = build(fx, outDir);
   for (const key of Object.keys(execBits)) assert.ok(!key.includes("\\"), `${key} is POSIX`);
-  for (const rel of ["package.json", "CHANGELOG.md", "README.md", "extensions/pstack-bridge.ts", "extensions/helper.ts"]) {
+  for (const rel of ["package.json", "CHANGELOG.md", "README.md", "extensions/pstack-bridge.ts", "extensions/helper.ts", ENABLE_BUILTINS_PATH]) {
     const text = read(outDir, rel).toString("utf8");
     assert.ok(!text.includes("\\"), `${rel} has no backslash`);
     assert.ok(!text.includes(outDir) && !text.includes(outDir.replaceAll("\\", "/")), `${rel} has no host path`);
@@ -234,9 +273,10 @@ test("a bridge module may import at run time only a host-provided package, decla
   const entry = 'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport default function (pi: ExtensionAPI) {}\n';
   const buildWith = (sibling: string, outDir: string) => {
     rmSync(bridgeDir, { recursive: true, force: true });
-    mkdirSync(bridgeDir);
+    mkdirSync(join(bridgeDir, "scripts"), { recursive: true });
     writeFileSync(join(bridgeDir, "pstack-bridge.ts"), entry);
     writeFileSync(join(bridgeDir, "schemas.ts"), sibling);
+    writeFileSync(join(bridgeDir, "scripts", "enable-builtins.mjs"), BRIDGE_SCRIPT_TEXT);
     return buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir });
   };
   t.after(() => rmSync(bridgeDir, { recursive: true, force: true }));
@@ -247,11 +287,12 @@ test("a bridge module may import at run time only a host-provided package, decla
   assert.equal(read(ok, "extensions/schemas.ts").toString("utf8"), 'import { Type } from "typebox";\nexport const schema = Type.Object({});\n');
 
   const undeclared = join(fx.root, "build-peers-undeclared");
+  // Host-provided, so allowed in principle — but the manifest names only what the bridge imports today.
   assert.throws(
-    () => buildWith('import { StringEnum } from "@earendil-works/pi-ai";\nexport const s = StringEnum(["a"]);\n', undeclared),
+    () => buildWith('import type { AgentMessage } from "@earendil-works/pi-agent-core";\nimport { isAgentMessage } from "@earendil-works/pi-agent-core";\nexport const s = isAgentMessage;\n', undeclared),
     (err: unknown) =>
       err instanceof BuildError &&
-      /^extensions\/schemas\.ts imports @earendil-works\/pi-ai at run time, but the manifest does not declare it in peerDependencies/.test(err.message),
+      /^extensions\/schemas\.ts imports @earendil-works\/pi-agent-core at run time, but the manifest does not declare it in peerDependencies/.test(err.message),
   );
   assert.ok(!existsSync(undeclared), "nothing is written on failure");
 

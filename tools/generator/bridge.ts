@@ -1,8 +1,10 @@
 /**
  * The bridge step: the Bridge's own source modules, copied verbatim from `tools/bridge/` into
- * `extensions/` of the build tree (plan §3). The manifest loads `./extensions/pstack-bridge.ts`;
- * the entry imports its siblings by explicit `./x.ts` paths, so the whole set must land side by
- * side, byte-identical, with nothing else — tests and `testing/` helpers are not modules.
+ * `extensions/` of the build tree (plan §3), and its one script into `scripts/`. The manifest loads
+ * `./extensions/pstack-bridge.ts`; the entry imports its siblings by explicit `./x.ts` paths, so the
+ * whole set must land side by side, byte-identical, with nothing else — tests and `testing/` helpers
+ * are not modules. The script is the model's shell step that turns the built-ins on (`setup-pstack`
+ * step 0); only its `.mjs` ships.
  *
  * Reading the directory is a deterministic input like the bare cache: the same sources build the
  * same bytes on every OS.
@@ -26,6 +28,30 @@ export function defaultBridgeDir(): string {
 /** A top-level TypeScript module that is not a test. */
 export function isBridgeModule(name: string): boolean {
   return name.endsWith(".ts") && !name.endsWith(".test.ts");
+}
+
+/**
+ * Tree-internal path of the script that turns Pi's built-in subagents on (ticket #8). The adapter's
+ * setup-pstack Step 0 has the model run `node <pstack-root>/scripts/enable-builtins.mjs`.
+ */
+export const ENABLE_BUILTINS_PATH = "scripts/enable-builtins.mjs";
+
+/** The script's folder under the bridge's source directory: `tools/bridge/scripts/`. */
+export const BRIDGE_SCRIPTS_DIR = "scripts";
+
+/**
+ * The bridge's one script as a tree file: `tools/bridge/scripts/enable-builtins.mjs` →
+ * `scripts/enable-builtins.mjs`, verbatim. Mode 644: it is run through `node`, never executed
+ * directly. Its type declarations and its test, which sit next to it in the repo, stay out.
+ */
+export function bridgeScriptFile(bridgeDir: string): TreeFile {
+  const source = join(bridgeDir, BRIDGE_SCRIPTS_DIR, "enable-builtins.mjs");
+  if (!existsSync(source)) {
+    throw new BuildError(
+      `${source} is missing: the tree ships ${ENABLE_BUILTINS_PATH} from tools/bridge/${BRIDGE_SCRIPTS_DIR}/ — it is how setup-pstack turns Pi's built-in subagents on`,
+    );
+  }
+  return { path: ENABLE_BUILTINS_PATH, mode: 0o644, bytes: readFileSync(source) };
 }
 
 /** Every bridge module as a tree file under `extensions/`, sorted; the entry must be among them. */

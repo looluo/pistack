@@ -16,6 +16,7 @@
  *   #4  runChecks              the five red lines — TERMS parity, coverage, frontmatter, links, exec bits
  * and, after the transform, `buildTree`'s own emit step (which the checks therefore never see):
  *   #6  bridge modules         tools/bridge/*.ts → extensions/ (`bridgeDir`, not a Transform)
+ *   #8  the bridge's script    tools/bridge/scripts/enable-builtins.mjs → scripts/ (mode 644)
  *
  * A step that cannot do its job reports into `problems`; after the checks, one problem fails
  * the build before anything is written, and every problem is printed.
