@@ -145,3 +145,36 @@ test("in a session without dialogs (hasUI false: print or JSON mode) nothing ope
   );
   assert.deepEqual(result.details, { outcome: "no-ui", answers: [] });
 });
+
+test("a dismissed dialog (select answers undefined) is reported as cancelled, and the questions after it are not asked", async () => {
+  const scope = { question: "Scope?", options: ["repo", "package"] };
+  const style = { question: "Style?", options: ["a", "b"] };
+  const { result, text, dialogs } = await ask({ questions: [BUDGET, scope, style] }, {}); // nothing scripted: every dialog is dismissed
+
+  assert.deepEqual(dialogs, [{ method: "select", title: "Budget", options: BUDGET.options }], "only the first dialog opened");
+  assert.equal(
+    text,
+    [
+      "Answers:",
+      "1. Budget: cancelled",
+      "2. Scope?: not asked (cancelled)",
+      "3. Style?: not asked (cancelled)",
+      "The user dismissed the dialog. Do not answer for them: ask again, or go on without the answer.",
+    ].join("\n"),
+  );
+  assert.deepEqual(result.details, {
+    outcome: "cancelled",
+    answers: [
+      { index: 1, question: BUDGET.question, header: "Budget", multi: false, status: "cancelled" },
+      { index: 2, question: "Scope?", multi: false, status: "not asked" },
+      { index: 3, question: "Style?", multi: false, status: "not asked" },
+    ],
+  });
+});
+
+test("a dismissed multi-choice dialog is cancelled too, not an empty selection", async () => {
+  const areas = { question: "Which areas matter most?", multi: true, options: ["a", "b"] };
+  const { text, dialogs } = await ask({ questions: [areas] }, {});
+  assert.deepEqual(dialogs, [{ method: "input", title: "Which areas matter most?\n1. a\n2. b\n\nReply with numbers separated by commas (e.g. 1,2).", placeholder: "1. a · 2. b — reply with numbers separated by commas" }]);
+  assert.equal(text, "Answers:\n1. Which areas matter most?: cancelled\nThe user dismissed the dialog. Do not answer for them: ask again, or go on without the answer.");
+});
