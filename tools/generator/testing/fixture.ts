@@ -7,16 +7,21 @@
  *   <root>/.upstream/<sha>/      checkout materialized by ensureUpstream   (pass as `upstreamDir`)
  *
  * The tree carries one 100755 file next to a 100644 one, a binary file with NUL bytes, a text
- * file with CRLF line endings, every top-level entry the generator must leave out, and the two
- * Upstream agent files byte for byte as the pinned Ref holds them (the Profile inputs, #5).
- * Tests assert against the literals below, not against what the generator produced.
+ * file with CRLF line endings, every top-level entry the generator must leave out, and four
+ * Upstream files byte for byte as the pinned Ref holds them (under `upstream/`, each checked
+ * against its blob id by `upstream-parity.test.ts`): the two agent files (the Profile inputs, #5),
+ * the generator script (whose TERMS the build must equal, #4) and `worktree-audit.sh` (which the
+ * build patches, #4). Tests assert against the literals below, not against what the generator produced.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ensureUpstream, readCachedPluginVersion } from "../../upstream/ensure.ts";
 import type { Lock } from "../../upstream/lock.ts";
 import { git } from "../../upstream/testing/fixture.ts";
+import { WORKTREE_AUDIT_PATH } from "../patch-worktree-audit.ts";
+import { UPSTREAM_GENERATOR_SCRIPT } from "../terms.ts";
 
 export interface GeneratorFixture {
   /** temp root; remove with {@link GeneratorFixture.cleanup} */
@@ -42,7 +47,21 @@ export const BINARY_FILE = "docs/guide/images/pic.jpg";
 export const CRLF_FILE = "docs/guide/02-poteto-mode.md";
 
 export const LICENSE_TEXT = "MIT fixture license\n";
-export const SKILL_TEXT = "---\nname: alpha\n---\n\n# alpha\n\nBody.\n";
+/** Uses a Cursor name, so the generator puts the adapter line under its H1 (ticket #4). */
+export const SKILL_TEXT = "---\nname: alpha\n---\n\n# alpha\n\nBody. Delegate the rest to a `Task`.\n";
+/** Two relative links: one to a file the build tree copies, one to `README.md`, which it leaves out (#4). */
+export const GUIDE_README_TEXT = "# guide\n\nStart with [page 1](./01-setup.md); the [README](../../README.md) has the rest.\n";
+export const GUIDE_PAGE_1_TEXT = "# page 1\n\nAlpha.\n";
+
+/** The Upstream files under `upstream/`, verbatim copies of blobs at the pinned Ref (100755 for the script). */
+export const UPSTREAM_FIXTURE_FILES: readonly [string, string][] = [
+  [UPSTREAM_GENERATOR_SCRIPT, "generate-pstack-harness-trees.mjs"],
+  [`pstack/${WORKTREE_AUDIT_PATH}`, "worktree-audit.sh"],
+];
+
+function upstreamFixture(name: string): Buffer {
+  return readFileSync(fileURLToPath(new URL(`./upstream/${name}`, import.meta.url)));
+}
 
 /** `pstack/agents/poteto-agent.md` at the pinned Ref, byte for byte (LF, trailing newline). */
 export const POTETO_AGENT_TEXT = [
@@ -103,6 +122,7 @@ export const EXPECTED_FILES = [
   "CHANGELOG.md",
   "LICENSE",
   "README.md",
+  "docs/guide/01-setup.md",
   CRLF_FILE,
   "docs/guide/README.md",
   BINARY_FILE,
@@ -112,6 +132,7 @@ export const EXPECTED_FILES = [
   PLAIN_FILE,
   EXEC_FILE,
   "skills/beta/SKILL.md",
+  WORKTREE_AUDIT_PATH,
 ];
 
 /** Top-level Upstream entries that must never reach the build tree. */
@@ -123,6 +144,7 @@ export const EXCLUDED = [
   "pstack/docs/harness/claude-code.md",
   "pstack/agents/poteto-agent.md",
   "scripts/tool.sh",
+  UPSTREAM_GENERATOR_SCRIPT,
 ];
 
 function write(dir: string, rel: string, bytes: string | Buffer): void {
@@ -141,7 +163,8 @@ function authorTree(work: string): void {
   write(work, "pstack/agents/comment-sicko.md", COMMENT_SICKO_TEXT);
   write(work, "pstack/assets/logo.png", BINARY_BYTES);
   write(work, "pstack/automations/benny/notify.md", "# benny\n");
-  write(work, "pstack/docs/guide/README.md", "# guide\n");
+  write(work, "pstack/docs/guide/README.md", GUIDE_README_TEXT);
+  write(work, "pstack/docs/guide/01-setup.md", GUIDE_PAGE_1_TEXT);
   write(work, `pstack/${CRLF_FILE}`, CRLF_BYTES);
   write(work, `pstack/${BINARY_FILE}`, BINARY_BYTES);
   write(work, "pstack/docs/harness/claude-code.md", "# claude-code adapter\n");
@@ -150,6 +173,7 @@ function authorTree(work: string): void {
   write(work, `pstack/${PLAIN_FILE}`, "export const lib = 1;\n");
   write(work, "pstack/skills/beta/SKILL.md", "---\nname: beta\n---\n\n# beta\n");
   write(work, "scripts/tool.sh", "#!/usr/bin/env bash\necho tool\n"); // 755, but outside pstack/
+  for (const [path, name] of UPSTREAM_FIXTURE_FILES) write(work, path, upstreamFixture(name));
 }
 
 export function createGeneratorFixture(): GeneratorFixture {
@@ -160,7 +184,7 @@ export function createGeneratorFixture(): GeneratorFixture {
   git(["init", "-q", "-b", "main", work], root);
   authorTree(work);
   git(["add", "-A"], work);
-  git(["update-index", "--chmod=+x", `pstack/${EXEC_FILE}`, "scripts/tool.sh"], work);
+  git(["update-index", "--chmod=+x", `pstack/${EXEC_FILE}`, `pstack/${WORKTREE_AUDIT_PATH}`, "scripts/tool.sh"], work);
   git(["commit", "-q", "-m", "fixture"], work);
   const ref = git(["rev-parse", "HEAD"], work).trim();
 
