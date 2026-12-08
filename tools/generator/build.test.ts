@@ -26,6 +26,7 @@ import {
   createGeneratorFixture,
 } from "./testing/fixture.ts";
 import type { GeneratorFixture } from "./testing/fixture.ts";
+import { WORKTREE_AUDIT_PATH } from "./patch-worktree-audit.ts";
 import { paths, scanTree } from "./testing/scan.ts";
 
 /** One fixture per process: it costs ~3 s of git calls, and every test but one treats it as read-only. */
@@ -126,9 +127,10 @@ test("exec bits come from git tree modes: the 755 file is 755, its 644 neighbour
 
   assert.equal(execBits[EXEC_FILE], 0o755);
   assert.equal(execBits[PLAIN_FILE], 0o644);
+  assert.equal(execBits[WORKTREE_AUDIT_PATH], 0o755, "the Upstream's script keeps its bit");
   assert.deepEqual(Object.keys(execBits), EXPECTED_FILES, "one entry per file, sorted");
   for (const [path, mode] of Object.entries(execBits)) {
-    if (path !== EXEC_FILE) assert.equal(mode, 0o644, `${path} is not executable`);
+    if (path !== EXEC_FILE && path !== WORKTREE_AUDIT_PATH) assert.equal(mode, 0o644, `${path} is not executable`);
   }
   if (process.platform === "win32") {
     assert.equal(scanTree(outDir).find((f) => f.path === EXEC_FILE)?.diskMode! & 0o111, 0, "on Windows the bit lives only in the map");

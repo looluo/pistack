@@ -15,6 +15,14 @@ export const README_PATH = "README.md";
 export const SKILLS_DIR = "skills";
 
 /**
+ * The Adapter (GLOSSARY): authored in this repository, copied byte for byte into the build tree
+ * at {@link ADAPTER_PATH} (ticket #4). Every skill that uses Cursor names is given a line after
+ * its H1 linking to it, and the build fails for a TERMS key a skill uses that it does not spell.
+ */
+export const ADAPTER_SOURCE = "docs/adapter/pi-electron.md";
+export const ADAPTER_PATH = "docs/harness/pi-electron.md";
+
+/**
  * Packages Pi itself supplies to extensions and skills (`docs/packages.md` → Declare dependencies).
  * They are declared as `"*"` peers and never bundled: an installed copy would bypass the host's
  * module mapping and duplicate its classes and registries.

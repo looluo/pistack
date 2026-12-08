@@ -3,14 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../upstream/paths.ts";
+import { ADAPTER_SOURCE } from "./manifest.ts";
 import { TERMS } from "./terms.ts";
 
-/**
- * Source of the Adapter (GLOSSARY "Adapter"). The generator copies it into the build tree as
- * `docs/harness/pi-electron.md` (ticket #4); these tests read it as the text artifact it is.
- */
-export const ADAPTER_SOURCE = "docs/adapter/pi-electron.md";
-
+// Source of the Adapter (GLOSSARY "Adapter"); the generator copies it into the build tree as
+// docs/harness/pi-electron.md (ticket #4). These tests read it as the text artifact it is.
 const adapter: string = readFileSync(join(REPO_ROOT, ...ADAPTER_SOURCE.split("/")), "utf8");
 
 /** The six H2 sections of the Upstream `claude-code.md`, in its order (upstream-pstack.md §3). */
