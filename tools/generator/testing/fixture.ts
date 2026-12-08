@@ -6,6 +6,7 @@
  *   <root>/cache/upstream.git/   bare cache, as `upstream:fetch` fills it  (pass <root>/cache as `cacheDir`)
  *   <root>/.upstream/<sha>/      checkout materialized by ensureUpstream   (pass as `upstreamDir`)
  *   <root>/bridge/               stand-in for the repo's tools/bridge/          (pass as `bridgeDir`)
+ *   <root>/bridge/scripts/       its one script, shipped as scripts/ in the tree (#8)
  *
  * The tree carries one 100755 file next to a 100644 one, a binary file with NUL bytes, a text
  * file with CRLF line endings, every top-level entry the generator must leave out, and four
@@ -21,6 +22,10 @@ import { fileURLToPath } from "node:url";
 import { ensureUpstream, readCachedPluginVersion } from "../../upstream/ensure.ts";
 import type { Lock } from "../../upstream/lock.ts";
 import { git } from "../../upstream/testing/fixture.ts";
+import { ENABLE_BUILTINS_PATH } from "../bridge.ts";
+
+// Re-exported for the tests, which name the tree's paths from here.
+export { ENABLE_BUILTINS_PATH };
 import { WORKTREE_AUDIT_PATH } from "../patch-worktree-audit.ts";
 import { UPSTREAM_GENERATOR_SCRIPT } from "../terms.ts";
 
@@ -35,7 +40,7 @@ export interface GeneratorFixture {
   cacheDir: string;
   /** checkout of {@link GeneratorFixture.lock} `ref`, as `upstream:fetch` materializes it */
   upstreamDir: string;
-  /** stand-in for the repo's `tools/bridge/`: two modules, a test next to them, a `testing/` helper */
+  /** stand-in for the repo's `tools/bridge/`: two modules, a test next to them, a `testing/` helper, `scripts/enable-builtins.mjs` */
   bridgeDir: string;
   lock: Lock;
   cleanup: () => void;
@@ -120,7 +125,7 @@ export const COMMENT_SICKO_TEXT = [
 export const BINARY_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x00, 0x0a]);
 export const CRLF_BYTES = Buffer.from("# poteto-mode\r\n\r\nline one\r\nline two\r\n");
 
-/** Everything the build tree must contain for this fixture, in the generator's sort order. */
+/** Everything the build tree must contain for this fixture, in the generator's sort order (`scripts/enable-builtins.mjs` is the bridge's script, `bridge.ts`). */
 export const EXPECTED_FILES = [
   "CHANGELOG.md",
   "LICENSE",
@@ -132,6 +137,7 @@ export const EXPECTED_FILES = [
   "extensions/helper.ts",
   "extensions/pstack-bridge.ts",
   "package.json",
+  ENABLE_BUILTINS_PATH,
   "skills/alpha/SKILL.md",
   PLAIN_FILE,
   EXEC_FILE,
@@ -142,8 +148,10 @@ export const EXPECTED_FILES = [
 /** The stand-in bridge (tools/bridge/ in the repo): an entry importing a sibling by explicit `.ts` path, a test, a helper. */
 export const BRIDGE_ENTRY_TEXT = 'import { helper } from "./helper.ts";\nexport default function (pi) { helper(pi); }\n';
 export const BRIDGE_HELPER_TEXT = "export function helper(pi) {}\n";
-/** Not shipped: tests, and the test-only helpers under testing/. */
-export const BRIDGE_NOT_SHIPPED = ["helper.test.ts", "testing/util.ts"];
+/** The stand-in script under the bridge's `scripts/` (the real one is `tools/bridge/scripts/enable-builtins.mjs`). */
+export const BRIDGE_SCRIPT_TEXT = '// fixture stand-in for enable-builtins.mjs\nexport function mergeBuiltInEnabled() {}\n';
+/** Not shipped: tests, the test-only helpers under testing/, and the script's type declarations. */
+export const BRIDGE_NOT_SHIPPED = ["helper.test.ts", "testing/util.ts", "scripts/enable-builtins.d.mts", "scripts/enable-builtins.test.ts"];
 
 /** Top-level Upstream entries that must never reach the build tree. */
 export const EXCLUDED = [
@@ -216,6 +224,9 @@ export function createGeneratorFixture(): GeneratorFixture {
   write(bridgeDir, "helper.ts", BRIDGE_HELPER_TEXT);
   write(bridgeDir, "helper.test.ts", 'import test from "node:test";\ntest("helper", () => {});\n');
   write(bridgeDir, "testing/util.ts", "export const util = 1;\n");
+  write(bridgeDir, "scripts/enable-builtins.mjs", BRIDGE_SCRIPT_TEXT);
+  write(bridgeDir, "scripts/enable-builtins.test.ts", 'import test from "node:test";\ntest("script", () => {});\n');
+  write(bridgeDir, "scripts/enable-builtins.d.mts", "export declare function mergeBuiltInEnabled(): void;\n");
 
   return { root, work, bare, cacheDir, upstreamDir, bridgeDir, lock, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
 }
