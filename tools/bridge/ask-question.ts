@@ -65,8 +65,8 @@ export function parseMultiSelection(input: string, n: number): MultiSelection {
 
 /** What the result keeps for renderers and scripts; `content` carries the compact text. */
 export interface AskQuestionDetails {
-  /** `no-ui` and `subagent` mean no dialog was tried; `cancelled` means one was dismissed. */
-  outcome: "answered" | "cancelled" | "no-ui" | "subagent";
+  /** `invalid` is the model's mistake (`isError`); `no-ui` and `subagent` mean no dialog was tried; `cancelled` means one was dismissed. */
+  outcome: "answered" | "cancelled" | "invalid" | "no-ui" | "subagent";
   answers: QuestionAnswer[];
 }
 
@@ -230,6 +230,14 @@ function textResult(text: string, details: AskQuestionDetails): AgentToolResult<
   return { content: [{ type: "text", text }], details };
 }
 
+/** Why the call cannot be put to anyone at all, or `undefined` when it can. Checked before any dialog opens. */
+function invalidCall(asked: readonly AskedQuestion[]): string | undefined {
+  if (asked.length === 0) return "ask_question needs at least one question with options; pass { questions: [{ question, options, multi? }] }.";
+  const bare = asked.find((question) => question.options.length === 0);
+  if (bare) return `ask_question: question ${bare.index} ("${bare.label}") has no options; give it at least two to choose from.`;
+  return undefined;
+}
+
 export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuestionDetails> = {
   name: ASK_QUESTION_TOOL,
   label: "Ask question",
@@ -250,10 +258,13 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
   executionMode: "sequential", // one dialog at a time
 
   async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    const asked = toAsked(params.questions);
+    const problem = invalidCall(asked);
+    if (problem) return { content: [{ type: "text", text: problem }], details: { outcome: "invalid", answers: [] }, isError: true };
+
     // Under pi-web a child session does have a UI, so this is the tool's check to make, not the model's.
     if (ctx.sessionManager.getHeader()?.parentSession) return textResult(SUBAGENT_FALLBACK, { outcome: "subagent", answers: [] });
 
-    const asked = toAsked(params.questions);
     // Print and JSON mode: no dialog is possible, so the model asks in its reply and yields the turn.
     if (!ctx.hasUI) return textResult(noUiText(asked), { outcome: "no-ui", answers: [] });
 

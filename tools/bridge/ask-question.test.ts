@@ -205,3 +205,15 @@ test("prepareArguments folds the Cursor spellings before validation, so { label 
   );
   assert.deepEqual(fold({ questions: [{ question: "Q", header: "H", options: ["a"] }] }), { questions: [{ question: "Q", header: "H", options: ["a"] }] });
 });
+
+test("a call with no questions, or a question with nothing to choose from, is an error the model can fix — and no dialog opens", async () => {
+  const empty = await ask({ questions: [] }, {});
+  assert.equal(empty.result.isError, true);
+  assert.equal(empty.text, "ask_question needs at least one question with options; pass { questions: [{ question, options, multi? }] }.");
+  assert.deepEqual(empty.dialogs, []);
+
+  const bare = await ask({ questions: [BUDGET, { question: "Which?", options: [] }] }, { select: ["large — xhigh reasoning"] });
+  assert.equal(bare.result.isError, true);
+  assert.equal(bare.text, 'ask_question: question 2 ("Which?") has no options; give it at least two to choose from.');
+  assert.deepEqual(bare.dialogs, [], "checked before the first dialog, not after it");
+});
