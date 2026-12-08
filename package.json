@@ -1,0 +1,21 @@
+{
+  "name": "pistack",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Thin overlay that ports Cursor's pstack plugin to pi-agent-electron. main holds only the delta (generator, bridge, Lock); the dist branch holds the installable build tree.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test \"tools/**/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "node -e \"console.log('build: not implemented yet (ticket #2, generator)')\"",
+    "upstream:fetch": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts fetch",
+    "upstream:bump": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts bump"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5"
+  }
+}

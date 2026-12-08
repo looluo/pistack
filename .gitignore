@@ -1,0 +1,13 @@
+# dependencies
+node_modules/
+
+# generated Pi package tree (ticket #2)
+build/
+
+# upstream checkouts materialized by `npm run upstream:fetch`
+.upstream/
+
+# isolated pi agent dir used for local smoke tests
+.tmp-agent/
+
+*.log
