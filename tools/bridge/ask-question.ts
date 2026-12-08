@@ -123,6 +123,28 @@ function formatAnswers(asked: readonly AskedQuestion[], answers: readonly Questi
   return ["Answers:", ...answers.map((answer) => answerLine(asked[answer.index - 1]!, answer))].join("\n");
 }
 
+/** `1. a`, `2. b`, …: how a multi-choice dialog numbers its options. */
+function numbered(options: readonly string[]): string[] {
+  return options.map((option, i) => `${i + 1}. ${option}`);
+}
+
+const MULTI_HINT = "Reply with numbers separated by commas";
+
+/**
+ * The title of a multi-choice dialog: the question, then the numbered options, then how to answer.
+ * It carries the list because that is the one place every UI shows — pi-web renders the title
+ * `pre-wrap`, and the TUI's input dialog shows no placeholder at all.
+ */
+export function multiTitle(question: AskedQuestion): string {
+  const example = question.options.length >= 3 ? "1,3" : question.options.length === 2 ? "1,2" : "1";
+  return [question.label, ...numbered(question.options), "", `${MULTI_HINT} (e.g. ${example}).`].join("\n");
+}
+
+/** The placeholder, for the UIs that show one: the same numbered list on a single line (pi-web's input is one line), then the hint. */
+export function multiPlaceholder(question: AskedQuestion): string {
+  return `${numbered(question.options).join(" · ")} — ${MULTI_HINT.toLowerCase()}`;
+}
+
 export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuestionDetails> = {
   name: ASK_QUESTION_TOOL,
   label: "Ask question",
@@ -143,6 +165,16 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
     const asked = toAsked(params.questions);
     const answers: QuestionAnswer[] = [];
     for (const question of asked) {
+      if (question.multi) {
+        const typed = await ctx.ui.input(multiTitle(question), multiPlaceholder(question));
+        if (typed === undefined) {
+          answers.push({ ...question.base, status: "cancelled" });
+          break;
+        }
+        const { selected, rejected } = parseMultiSelection(typed, question.options.length);
+        answers.push({ ...question.base, status: "answered", answers: selected.map((n) => question.options[n - 1]!), rejected });
+        continue;
+      }
       const choice = await ctx.ui.select(question.label, question.options);
       if (choice === undefined) {
         answers.push({ ...question.base, status: "cancelled" });

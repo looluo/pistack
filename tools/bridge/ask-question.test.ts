@@ -56,3 +56,23 @@ test("a single-choice question opens one select dialog with the exact options, a
     answers: [{ index: 1, question: BUDGET.question, header: "Budget", multi: false, status: "answered", answer: "medium — high reasoning" }],
   });
 });
+
+test("a multi-choice question opens one input dialog whose title and placeholder number the options, and the numbers typed come back as those options", async () => {
+  const areas = { question: "Which areas matter most?", header: "Areas", multi: true, options: ["Setup and config", "Daily workflow", "Code review", "CI and releases"] };
+  const { result, text, dialogs } = await ask({ questions: [areas] }, { input: ["1,3"] });
+
+  assert.deepEqual(dialogs, [
+    {
+      method: "input",
+      title: "Areas\n1. Setup and config\n2. Daily workflow\n3. Code review\n4. CI and releases\n\nReply with numbers separated by commas (e.g. 1,3).",
+      placeholder: "1. Setup and config · 2. Daily workflow · 3. Code review · 4. CI and releases — reply with numbers separated by commas",
+    },
+  ]);
+  assert.equal(text, "Answers:\n1. Areas: Setup and config; Code review");
+  assert.deepEqual(result.details, {
+    outcome: "answered",
+    answers: [
+      { index: 1, question: areas.question, header: "Areas", multi: true, status: "answered", answers: ["Setup and config", "Code review"], rejected: [] },
+    ],
+  });
+});
