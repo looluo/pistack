@@ -17,7 +17,7 @@ async function ask(params: unknown, user: FakeCtxOptions, signal?: AbortSignal) 
   pi.registerTool(askQuestionTool);
   const ui = fakeCtx(user);
   const result = await runTool(pi, ASK_QUESTION_TOOL, params, ui.ctx, signal);
-  return { result, text: textOf(result), dialogs: ui.dialogs, widgets: ui.widgets };
+  return { result, text: textOf(result), dialogs: ui.dialogs, widgets: ui.widgets, notifications: ui.notifications };
 }
 
 test("parseMultiSelection reads a multi-choice reply as option numbers: 1,3,4 names the 1st, 3rd and 4th option", () => {
@@ -75,4 +75,45 @@ test("a multi-choice question opens one input dialog whose title and placeholder
       { index: 1, question: areas.question, header: "Areas", multi: true, status: "answered", answers: ["Setup and config", "Code review"], rejected: [] },
     ],
   });
+});
+
+test("in a multi-choice reply a number with no such option is reported next to the picks, and an empty reply means none", async () => {
+  const areas = { question: "Which areas matter most?", options: ["Setup and config", "Code review", "CI and releases"], multi: true };
+  const mistyped = await ask({ questions: [areas] }, { input: ["2,9"] });
+  assert.equal(mistyped.text, "Answers:\n1. Which areas matter most?: Code review (not counted, no such option: 9)");
+
+  const none = await ask({ questions: [areas] }, { input: [""] });
+  assert.equal(none.text, "Answers:\n1. Which areas matter most?: (none)");
+  assert.deepEqual(none.result.details, {
+    outcome: "answered", // an empty reply is an answer — the dialog was not dismissed
+    answers: [{ index: 1, question: areas.question, multi: true, status: "answered", answers: [], rejected: [] }],
+  });
+});
+
+test("two questions open two dialogs in order, and both answers come back numbered", async () => {
+  const areas = { question: "Which areas matter most?", header: "Areas", multi: true, options: ["Setup and config", "Code review", "CI and releases"] };
+  const { text, dialogs } = await ask({ questions: [BUDGET, areas] }, { select: ["small — medium reasoning"], input: ["3"] });
+
+  assert.deepEqual(
+    dialogs.map((dialog) => [dialog.method, dialog.title.split("\n")[0]]),
+    [
+      ["select", "Budget"],
+      ["input", "Areas"],
+    ],
+  );
+  assert.equal(text, "Answers:\n1. Budget: small — medium reasoning\n2. Areas: CI and releases");
+});
+
+test("inside a subagent (the session header names a parent) no dialog opens, even with a UI: the tool answers with text telling the agent to decide itself", async () => {
+  const { result, text, dialogs, widgets, notifications } = await ask(
+    { questions: [BUDGET] },
+    { parentSession: "D:/sessions/--proj--/2026-01-01T00-00-00_parent.jsonl", select: ["small — medium reasoning"] },
+  );
+
+  assert.equal(text, "You are a subagent; do not ask a human. Decide, act, and report what you chose and why.");
+  assert.deepEqual(dialogs, [], "no select, no input");
+  assert.deepEqual(widgets, []);
+  assert.deepEqual(notifications, []);
+  assert.deepEqual(result.details, { outcome: "subagent", answers: [] });
+  assert.equal(result.isError, undefined, "not an error: an instruction");
 });

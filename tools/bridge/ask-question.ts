@@ -17,7 +17,7 @@
  * A dismissed dialog (Esc) is reported as `cancelled`, and the questions after it are not asked.
  * Public SDK API only (ADR 0004). `typebox` is the one runtime import; the host provides it.
  */
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 
@@ -145,6 +145,17 @@ export function multiPlaceholder(question: AskedQuestion): string {
   return `${numbered(question.options).join(" · ")} — ${MULTI_HINT.toLowerCase()}`;
 }
 
+/**
+ * What a subagent gets instead of a dialog — poteto-mode's `worker.md:7`, addressed to the model:
+ * "Never call a tool that shows a person a question. Make any choice you can undo, then say what you
+ * chose and why."
+ */
+export const SUBAGENT_FALLBACK = "You are a subagent; do not ask a human. Decide, act, and report what you chose and why.";
+
+function textResult(text: string, details: AskQuestionDetails): AgentToolResult<AskQuestionDetails> {
+  return { content: [{ type: "text", text }], details };
+}
+
 export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuestionDetails> = {
   name: ASK_QUESTION_TOOL,
   label: "Ask question",
@@ -162,6 +173,9 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
   executionMode: "sequential", // one dialog at a time
 
   async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    // Under pi-web a child session does have a UI, so this is the tool's check to make, not the model's.
+    if (ctx.sessionManager.getHeader()?.parentSession) return textResult(SUBAGENT_FALLBACK, { outcome: "subagent", answers: [] });
+
     const asked = toAsked(params.questions);
     const answers: QuestionAnswer[] = [];
     for (const question of asked) {
@@ -183,9 +197,6 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
       answers.push({ ...question.base, status: "answered", answer: choice });
     }
     const cancelled = answers.some((answer) => answer.status !== "answered");
-    return {
-      content: [{ type: "text", text: formatAnswers(asked, answers) }],
-      details: { outcome: cancelled ? "cancelled" : "answered", answers },
-    };
+    return textResult(formatAnswers(asked, answers), { outcome: cancelled ? "cancelled" : "answered", answers });
   },
 };
