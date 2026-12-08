@@ -1,12 +1,14 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { writeLock } from "../upstream/lock.ts";
 import { main } from "./cli.ts";
 import { createGeneratorFixture } from "./testing/fixture.ts";
 import type { GeneratorFixture } from "./testing/fixture.ts";
+import { paths, scanTree } from "./testing/scan.ts";
 
 function fixture(t: TestContext): GeneratorFixture & { lockPath: string } {
   const fx = createGeneratorFixture();
@@ -31,4 +33,29 @@ test("main() exits 1 and names the fix when the checkout is missing", (t) => {
   const code = main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: join(fx.root, "gone"), outDir });
   assert.equal(code, 1);
   assert.ok(!existsSync(outDir));
+});
+
+test("main() ships the real bridge: every non-test tools/bridge/*.ts byte-identical under extensions/, each ./x.ts import resolving in the tree", (t) => {
+  const fx = fixture(t);
+  const outDir = join(fx.root, "build-real");
+  assert.equal(main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir }), 0);
+
+  // Independent walk of the source: top-level .ts files that are not tests (testing/ helpers are not modules).
+  const bridgeDir = fileURLToPath(new URL("../bridge/", import.meta.url));
+  const modules = readdirSync(bridgeDir, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith(".ts") && !e.name.endsWith(".test.ts"))
+    .map((e) => e.name)
+    .sort();
+  assert.ok(modules.includes("pstack-bridge.ts"), "the entry the manifest names");
+  assert.deepEqual(paths(scanTree(join(outDir, "extensions"))), modules);
+  for (const name of modules) {
+    const source = readFileSync(join(bridgeDir, name));
+    assert.ok(readFileSync(join(outDir, "extensions", name)).equals(source), `${name} copied verbatim`);
+    for (const match of source.toString("utf8").matchAll(/from "(\.\/[^"]+)"/g)) {
+      assert.ok(existsSync(join(outDir, "extensions", match[1]!)), `${name}: import ${match[1]} resolves inside extensions/`);
+    }
+  }
+  for (const name of readdirSync(bridgeDir)) {
+    if (name.endsWith(".test.ts") || name === "testing") assert.ok(!existsSync(join(outDir, "extensions", name)), `${name} is not shipped`);
+  }
 });

@@ -5,6 +5,7 @@
  *   <root>/upstream.git/         bare "origin" (the fixture's `repo`)
  *   <root>/cache/upstream.git/   bare cache, as `upstream:fetch` fills it  (pass <root>/cache as `cacheDir`)
  *   <root>/.upstream/<sha>/      checkout materialized by ensureUpstream   (pass as `upstreamDir`)
+ *   <root>/bridge/               stand-in for the repo's tools/bridge/          (pass as `bridgeDir`)
  *
  * The tree carries one 100755 file next to a 100644 one, a binary file with NUL bytes, a text
  * file with CRLF line endings, and every top-level entry the generator must leave out.
@@ -28,6 +29,8 @@ export interface GeneratorFixture {
   cacheDir: string;
   /** checkout of {@link GeneratorFixture.lock} `ref`, as `upstream:fetch` materializes it */
   upstreamDir: string;
+  /** stand-in for the repo's `tools/bridge/`: two modules, a test next to them, a `testing/` helper */
+  bridgeDir: string;
   lock: Lock;
   cleanup: () => void;
 }
@@ -53,6 +56,7 @@ export const EXPECTED_FILES = [
   CRLF_FILE,
   "docs/guide/README.md",
   BINARY_FILE,
+  "extensions/helper.ts",
   "extensions/pstack-bridge.ts",
   "package.json",
   "skills/alpha/SKILL.md",
@@ -60,6 +64,12 @@ export const EXPECTED_FILES = [
   EXEC_FILE,
   "skills/beta/SKILL.md",
 ];
+
+/** The stand-in bridge (tools/bridge/ in the repo): an entry importing a sibling by explicit `.ts` path, a test, a helper. */
+export const BRIDGE_ENTRY_TEXT = 'import { helper } from "./helper.ts";\nexport default function (pi) { helper(pi); }\n';
+export const BRIDGE_HELPER_TEXT = "export function helper(pi) {}\n";
+/** Not shipped: tests, and the test-only helpers under testing/. */
+export const BRIDGE_NOT_SHIPPED = ["helper.test.ts", "testing/util.ts"];
 
 /** Top-level Upstream entries that must never reach the build tree. */
 export const EXCLUDED = [
@@ -122,5 +132,12 @@ export function createGeneratorFixture(): GeneratorFixture {
   const lock: Lock = { repo: bare, ref, version: readCachedPluginVersion(cacheDir, ref), piBuild: 1 };
   if (lock.version !== FIXTURE_VERSION) throw new Error(`fixture version mismatch: ${lock.version}`);
 
-  return { root, work, bare, cacheDir, upstreamDir, lock, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
+  // The bridge stand-in is plain files: no git is involved in copying it.
+  const bridgeDir = join(root, "bridge");
+  write(bridgeDir, "pstack-bridge.ts", BRIDGE_ENTRY_TEXT);
+  write(bridgeDir, "helper.ts", BRIDGE_HELPER_TEXT);
+  write(bridgeDir, "helper.test.ts", 'import test from "node:test";\ntest("helper", () => {});\n');
+  write(bridgeDir, "testing/util.ts", "export const util = 1;\n");
+
+  return { root, work, bare, cacheDir, upstreamDir, bridgeDir, lock, cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
 }

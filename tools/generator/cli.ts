@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readLock } from "../upstream/lock.ts";
 import { defaultBuildDir, defaultCacheDir, defaultCheckoutDir, LOCK_FILE } from "../upstream/paths.ts";
-import { buildTree, BuildError } from "./build.ts";
+import { defaultBridgeDir } from "./bridge.ts";
+import { BuildError, buildTree } from "./build.ts";
 import { packageVersion } from "./manifest.ts";
 
 /** Every location is injectable so tests can point the CLI at a fixture; defaults follow `paths.ts`. */
@@ -21,6 +22,8 @@ export interface CliOptions {
   /** Default: the checkout of the Lock's Ref, `<PISTACK_UPSTREAM_DIR or .upstream>/<sha>`. */
   upstreamDir?: string;
   outDir?: string;
+  /** Default: `tools/bridge/` of this repo, copied verbatim into the tree's `extensions/`. */
+  bridgeDir?: string;
 }
 
 export function main(opts: CliOptions = {}): number {
@@ -31,6 +34,7 @@ export function main(opts: CliOptions = {}): number {
       lock,
       cacheDir: opts.cacheDir ?? defaultCacheDir(),
       outDir: opts.outDir ?? defaultBuildDir(),
+      bridgeDir: opts.bridgeDir ?? defaultBridgeDir(),
     });
     const executables = Object.values(result.execBits).filter((mode) => mode === 0o755).length;
     console.log(

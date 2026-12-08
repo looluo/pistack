@@ -11,6 +11,9 @@ import type { TreeFile } from "./tree.ts";
 import {
   BINARY_BYTES,
   BINARY_FILE,
+  BRIDGE_ENTRY_TEXT,
+  BRIDGE_HELPER_TEXT,
+  BRIDGE_NOT_SHIPPED,
   CRLF_BYTES,
   CRLF_FILE,
   EXEC_FILE,
@@ -37,7 +40,7 @@ test.after(() => {
 });
 
 function build(fx: GeneratorFixture, outDir = join(fx.root, "build")): BuildTreeResult {
-  return buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir });
+  return buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir: fx.bridgeDir });
 }
 
 function read(outDir: string, rel: string): Buffer {
@@ -85,11 +88,30 @@ test("Automations, assets, .cursor-plugin, plugin.json and the rest of pstack/ s
   }
 });
 
-test("the bridge placeholder is an empty Pi extension that loads without doing anything", () => {
+test("the bridge ships as extensions/: every non-test module verbatim, the entry path the manifest names, so relative imports resolve in the tree", () => {
   const fx = fixture();
   const outDir = join(fx.root, "build-c");
-  build(fx, outDir);
-  assert.equal(read(outDir, "extensions/pstack-bridge.ts").toString("utf8"), "export default function (pi) {}\n");
+  const { execBits } = build(fx, outDir);
+  assert.equal(read(outDir, "extensions/pstack-bridge.ts").toString("utf8"), BRIDGE_ENTRY_TEXT, "entry bytes are the source's");
+  assert.equal(read(outDir, "extensions/helper.ts").toString("utf8"), BRIDGE_HELPER_TEXT);
+  for (const rel of BRIDGE_NOT_SHIPPED) {
+    assert.ok(!existsSync(join(outDir, "extensions", ...rel.split("/"))), `${rel} is not shipped`);
+  }
+  assert.equal(execBits["extensions/pstack-bridge.ts"], 0o644);
+  // The entry's `import { helper } from "./helper.ts"` must land on a file that is in the tree.
+  for (const match of read(outDir, "extensions/pstack-bridge.ts").toString("utf8").matchAll(/from "(\.\/[^"]+)"/g)) {
+    assert.ok(existsSync(join(outDir, "extensions", match[1]!)), `import ${match[1]} resolves inside extensions/`);
+  }
+});
+
+test("a missing bridge directory fails the build with the fix named, before anything is written", (t) => {
+  const fx = fixture();
+  const outDir = join(fx.root, "build-c2");
+  assert.throws(
+    () => buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir: join(fx.root, "no-bridge") }),
+    (err: unknown) => err instanceof BuildError && /bridge/.test(err.message) && /tools\/bridge/.test(err.message),
+  );
+  assert.ok(!existsSync(outDir));
 });
 
 test("exec bits come from git tree modes: the 755 file is 755, its 644 neighbour 644, generated files 644", () => {
@@ -137,7 +159,7 @@ test("no host path and no Windows separator appears in any generated file or in 
   const outDir = join(fx.root, "build-f");
   const { execBits } = build(fx, outDir);
   for (const key of Object.keys(execBits)) assert.ok(!key.includes("\\"), `${key} is POSIX`);
-  for (const rel of ["package.json", "CHANGELOG.md", "README.md", "extensions/pstack-bridge.ts"]) {
+  for (const rel of ["package.json", "CHANGELOG.md", "README.md", "extensions/pstack-bridge.ts", "extensions/helper.ts"]) {
     const text = read(outDir, rel).toString("utf8");
     assert.ok(!text.includes("\\"), `${rel} has no backslash`);
     assert.ok(!text.includes(outDir) && !text.includes(outDir.replaceAll("\\", "/")), `${rel} has no host path`);
@@ -191,13 +213,13 @@ test("fails with the fix named when the checkout or the bare cache is missing", 
   const fx = fixture();
   const outDir = join(fx.root, "build-h");
   assert.throws(
-    () => buildTree({ upstreamDir: join(fx.root, "nope"), lock: fx.lock, cacheDir: fx.cacheDir, outDir }),
+    () => buildTree({ upstreamDir: join(fx.root, "nope"), lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir: fx.bridgeDir }),
     (err: unknown) => err instanceof BuildError && /upstream:fetch/.test(err.message),
   );
   const emptyCache = join(fx.root, "empty-cache");
   t.after(() => rmSync(emptyCache, { recursive: true, force: true }));
   assert.throws(
-    () => buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: emptyCache, outDir }),
+    () => buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: emptyCache, outDir, bridgeDir: fx.bridgeDir }),
     (err: unknown) => err instanceof BuildError && /upstream.git/.test(err.message) && /upstream:fetch/.test(err.message),
   );
   assert.ok(!existsSync(outDir), "nothing is written on failure");
@@ -211,6 +233,7 @@ test("a transform step rewrites copied files before they are written, and sees t
     lock: fx.lock,
     cacheDir: fx.cacheDir,
     outDir,
+    bridgeDir: fx.bridgeDir,
     transform: (files: TreeFile[], ctx) => {
       assert.deepEqual(ctx.lock, fx.lock);
       assert.equal(ctx.cacheDir, fx.cacheDir);

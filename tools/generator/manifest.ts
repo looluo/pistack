@@ -8,17 +8,11 @@ import type { Lock } from "../upstream/lock.ts";
 
 export const PACKAGE_NAME = "pistack";
 
-/** Tree-internal POSIX paths of the files the generator writes itself. */
+/** Tree-internal POSIX paths of the files the generator writes itself. The bridge modules land next to it under `extensions/` (`bridge.ts`). */
 export const BRIDGE_PATH = "extensions/pstack-bridge.ts";
 export const CHANGELOG_PATH = "CHANGELOG.md";
 export const README_PATH = "README.md";
 export const SKILLS_DIR = "skills";
-
-/**
- * Bridge placeholder: a valid Pi extension that does nothing, so the package loads without
- * errors before the real bridge exists. Ticket #6 replaces it.
- */
-export const BRIDGE_PLACEHOLDER = "export default function (pi) {}\n";
 
 /** dist version: the Upstream version as a prerelease of pistack, e.g. `0.15.51-pi.1`. */
 export function packageVersion(lock: Lock): string {

@@ -3,9 +3,10 @@
  *
  *   load     bytes + modes of skills/, docs/guide/, LICENSE from the bare cache at `lock.ref`
  *   transform  in-place rewrites of the loaded files (adapter injection, link rewrites, profiles: #3–#5)
- *   emit     manifest, CHANGELOG, README, bridge placeholder; write everything sorted to `outDir`
+ *   emit     manifest, CHANGELOG, README, and the bridge modules (tools/bridge/ → extensions/);
+ *            write everything sorted to `outDir`
  *
- * `buildTree` is a pure function of (Lock, bare cache): no timestamps, no host paths in the
+ * `buildTree` is a pure function of (Lock, bare cache, bridge sources): no timestamps, no host paths in the
  * output, POSIX paths inside the tree — two runs, or a run on Windows and one on Ubuntu,
  * produce identical bytes. Exec bits come from git tree modes; on Windows they are only
  * reported (`execBits`), on POSIX they are also applied with chmod.
@@ -14,9 +15,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Lock } from "../upstream/lock.ts";
 import { bareRepoPath, hasCommit } from "../upstream/git.ts";
+import { bridgeFiles, defaultBridgeDir } from "./bridge.ts";
+import { BuildError } from "./error.ts";
 import {
-  BRIDGE_PATH,
-  BRIDGE_PLACEHOLDER,
   CHANGELOG_PATH,
   README_PATH,
   renderChangelog,
@@ -27,12 +28,7 @@ import { loadUpstreamFiles } from "./upstream.ts";
 import { modeMap, sortByPath, text, writeTree } from "./tree.ts";
 import type { ExecMode, TreeFile } from "./tree.ts";
 
-export class BuildError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "BuildError";
-  }
-}
+export { BuildError } from "./error.ts";
 
 /** What a transform step can rely on besides the files themselves. */
 export interface BuildContext {
@@ -59,6 +55,8 @@ export interface BuildTreeOptions {
   cacheDir: string;
   /** Build tree root. Recreated from scratch; must be empty, new, or a previous build tree. */
   outDir: string;
+  /** The Bridge's sources (`tools/bridge/` in this repo), copied verbatim into `extensions/`. Default: `defaultBridgeDir()`. */
+  bridgeDir?: string;
   /** Pipeline steps applied to the copied Upstream files, in order. Default: copy verbatim. */
   transform?: Transform;
 }
@@ -112,10 +110,9 @@ function assertOutDir(outDir: string): void {
   }
 }
 
-/** The files pistack authors itself, as opposed to copies of the Upstream. */
+/** The text files pistack authors itself, rendered from the Lock, as opposed to copies of the Upstream. */
 export function generatedFiles(lock: Lock): TreeFile[] {
   return [
-    text(BRIDGE_PATH, BRIDGE_PLACEHOLDER),
     text(CHANGELOG_PATH, renderChangelog(lock)),
     text(README_PATH, renderReadme()),
     text("package.json", renderManifest(lock)),
@@ -128,11 +125,12 @@ export function buildTree(opts: BuildTreeOptions): BuildTreeResult {
   const bare = bareRepoPath(cacheDir);
   assertCache(bare, lock.ref);
   assertOutDir(outDir);
+  const bridge = bridgeFiles(opts.bridgeDir ?? defaultBridgeDir());
 
   const copied = loadUpstreamFiles(cacheDir, lock.ref);
   const ctx: BuildContext = { lock, cacheDir };
   const transformed = opts.transform ? opts.transform(copied, ctx) : copied;
-  const files = sortByPath([...transformed, ...generatedFiles(lock)]);
+  const files = sortByPath([...transformed, ...generatedFiles(lock), ...bridge]);
   const seen = new Set<string>();
   for (const f of files) {
     if (seen.has(f.path)) throw new BuildError(`duplicate path in build tree: ${f.path}`);
