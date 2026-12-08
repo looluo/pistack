@@ -51,9 +51,22 @@ export function splitProfile(src: string, file: string): { entries: FrontmatterE
   return { entries, body: src.slice(close + 5) };
 }
 
-/** `---\\n` + one `key: value` line per entry + `---\\n`. */
+/**
+ * One `key: value` line per entry between `---` lines.
+ *
+ * Values go out as YAML plain scalars. The host's parser (`js-yaml`) turns a YAML error into
+ * `data: null` — the Profile would silently lose every key — so a value YAML would read
+ * differently (a `: ` mapping split, a ` #` comment, a leading indicator) is refused here.
+ */
 export function renderFrontmatter(entries: readonly FrontmatterEntry[]): string {
-  return `---\n${entries.map((e) => `${e.key}: ${e.value}`).join("\n")}\n---\n`;
+  return `---\n${entries.map((e) => `${e.key}: ${plainScalar(e)}`).join("\n")}\n---\n`;
+}
+
+function plainScalar({ key, value }: FrontmatterEntry): string {
+  if (value === "" || /: | #/.test(value) || /^[\s@`*&!|>%\[\]{},"']/.test(value) || /^[-?:]\s/.test(value)) {
+    throw new ProfileError(`${key}: ${JSON.stringify(value)} is not a plain YAML scalar the host would read back as-is; reword it (no ": ", no " #", no leading indicator)`);
+  }
+  return value;
 }
 
 export function profileText({ frontmatter, body }: ProfileText): string {

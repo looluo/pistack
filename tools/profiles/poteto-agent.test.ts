@@ -85,3 +85,10 @@ test("upstream drift: when the Cursor fallback chain has moved, the conversion f
   const mutated = POTETO_AGENT_TEXT.replace("search `~/.cursor/plugins/`", "search `~/.cursor/plugins-v2/`");
   assert.throws(() => convertPotetoAgent(mutated, VERSION), (err: unknown) => err instanceof ProfileError && /poteto-agent\.md/.test(err.message) && /~\/\.cursor\/plugins\//.test(err.message));
 });
+
+test("a value YAML would split (`: `) or truncate (` #`) is refused: the host drops the whole frontmatter on a YAML error", () => {
+  for (const bad of ["Delegate: subagent", "Delegate #subagent"]) {
+    const mutated = POTETO_AGENT_TEXT.replace("description: Delegate subagent", `description: ${bad}`);
+    assert.throws(() => convertPotetoAgent(mutated, VERSION), (err: unknown) => err instanceof ProfileError && /description/.test(err.message), bad);
+  }
+});

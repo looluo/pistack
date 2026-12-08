@@ -11,8 +11,7 @@
  * applies. Nothing may precede the opening `---`: the host only sees frontmatter at byte 0.
  */
 import { readFileSync } from "node:fs";
-import type { TreeFile } from "../generator/tree.ts";
-import { text } from "../generator/tree.ts";
+import { text, type TreeFile } from "../generator/tree.ts";
 
 export const PSTACK_WORKER_PATH = "agents/pstack-worker.md";
 
