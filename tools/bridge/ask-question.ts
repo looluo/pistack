@@ -84,6 +84,45 @@ export interface QuestionAnswer {
   rejected?: string[];
 }
 
+/** A question as the dialogs put it: a title (`header`, else the question) and `multi` decided. */
+interface AskedQuestion {
+  index: number;
+  label: string;
+  options: string[];
+  multi: boolean;
+  /** What every {@link QuestionAnswer} about this question starts with. */
+  base: { index: number; question: string; header?: string; multi: boolean };
+}
+
+function toAsked(questions: readonly Question[]): AskedQuestion[] {
+  return questions.map((q, i) => ({
+    index: i + 1,
+    label: q.header?.trim() || q.question,
+    options: q.options,
+    multi: q.multi === true,
+    base: { index: i + 1, question: q.question, ...(q.header === undefined ? {} : { header: q.header }), multi: q.multi === true },
+  }));
+}
+
+/** The answer to one question, as the model reads it: one line per question, its label first. */
+function answerLine(question: AskedQuestion, answer: QuestionAnswer): string {
+  let value: string;
+  if (answer.status === "answered" && answer.multi) {
+    value = answer.answers!.length > 0 ? answer.answers!.join("; ") : "(none)";
+    if (answer.rejected!.length > 0) value += ` (not counted, no such option: ${answer.rejected!.join(", ")})`;
+  } else if (answer.status === "answered") {
+    value = answer.answer!;
+  } else {
+    value = answer.status === "cancelled" ? "cancelled" : "not asked (cancelled)";
+  }
+  return `${question.index}. ${question.label}: ${value}`;
+}
+
+/** `Answers:` then one line per question that was put to the user (or skipped after a cancel). */
+function formatAnswers(asked: readonly AskedQuestion[], answers: readonly QuestionAnswer[]): string {
+  return ["Answers:", ...answers.map((answer) => answerLine(asked[answer.index - 1]!, answer))].join("\n");
+}
+
 export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuestionDetails> = {
   name: ASK_QUESTION_TOOL,
   label: "Ask question",
@@ -100,7 +139,21 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
   parameters: AskQuestionParams,
   executionMode: "sequential", // one dialog at a time
 
-  async execute(_toolCallId, params) {
-    return { content: [{ type: "text", text: `TODO ${params.questions.length}` }], details: { outcome: "answered", answers: [] } };
+  async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    const asked = toAsked(params.questions);
+    const answers: QuestionAnswer[] = [];
+    for (const question of asked) {
+      const choice = await ctx.ui.select(question.label, question.options);
+      if (choice === undefined) {
+        answers.push({ ...question.base, status: "cancelled" });
+        break;
+      }
+      answers.push({ ...question.base, status: "answered", answer: choice });
+    }
+    const cancelled = answers.some((answer) => answer.status !== "answered");
+    return {
+      content: [{ type: "text", text: formatAnswers(asked, answers) }],
+      details: { outcome: cancelled ? "cancelled" : "answered", answers },
+    };
   },
 };

@@ -1,6 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseMultiSelection } from "./ask-question.ts";
+import { ASK_QUESTION_TOOL, askQuestionTool, parseMultiSelection } from "./ask-question.ts";
+import { fakeCtx, fakePi, runTool, textOf } from "./testing/fake-pi.ts";
+import type { FakeCtxOptions } from "./testing/fake-pi.ts";
+
+/** The budget question `setup-pstack` asks (`SKILL.md:32`): one question, exactly three labelled options. */
+const BUDGET = {
+  question: "Which reasoning budget should pstack use?",
+  header: "Budget",
+  options: ["large — xhigh reasoning", "medium — high reasoning", "small — medium reasoning"],
+};
+
+/** Call the tool as the host does, with a fresh `pi` and a scripted user; the dialogs and widgets come back with the result. */
+async function ask(params: unknown, user: FakeCtxOptions, signal?: AbortSignal) {
+  const pi = fakePi();
+  pi.registerTool(askQuestionTool);
+  const ui = fakeCtx(user);
+  const result = await runTool(pi, ASK_QUESTION_TOOL, params, ui.ctx, signal);
+  return { result, text: textOf(result), dialogs: ui.dialogs, widgets: ui.widgets };
+}
 
 test("parseMultiSelection reads a multi-choice reply as option numbers: 1,3,4 names the 1st, 3rd and 4th option", () => {
   assert.deepEqual(parseMultiSelection("1,3,4", 5), { selected: [1, 3, 4], rejected: [] });
@@ -26,4 +44,15 @@ test("an empty reply picks nothing — not cancelled, just none", () => {
 test("a number with no such option is reported, not thrown, and the valid picks still count", () => {
   assert.deepEqual(parseMultiSelection("9", 3), { selected: [], rejected: ["9"] });
   assert.deepEqual(parseMultiSelection("1,abc,0", 3), { selected: [1], rejected: ["abc", "0"] });
+});
+
+test("a single-choice question opens one select dialog with the exact options, and the choice comes back to the model", async () => {
+  const { result, text, dialogs } = await ask({ questions: [BUDGET] }, { select: ["medium — high reasoning"] });
+
+  assert.deepEqual(dialogs, [{ method: "select", title: "Budget", options: ["large — xhigh reasoning", "medium — high reasoning", "small — medium reasoning"] }]);
+  assert.equal(text, "Answers:\n1. Budget: medium — high reasoning");
+  assert.deepEqual(result.details, {
+    outcome: "answered",
+    answers: [{ index: 1, question: BUDGET.question, header: "Budget", multi: false, status: "answered", answer: "medium — high reasoning" }],
+  });
 });
