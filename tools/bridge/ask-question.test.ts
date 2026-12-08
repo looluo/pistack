@@ -117,3 +117,31 @@ test("inside a subagent (the session header names a parent) no dialog opens, eve
   assert.deepEqual(result.details, { outcome: "subagent", answers: [] });
   assert.equal(result.isError, undefined, "not an error: an instruction");
 });
+
+test("in a session without dialogs (hasUI false: print or JSON mode) nothing opens: the tool hands the questions back as plain text and tells the model to ask and wait", async () => {
+  const areas = { question: "Which areas matter most?", header: "Areas", multi: true, options: ["Setup and config", "Code review"] };
+  const { result, text, dialogs, widgets, notifications } = await ask(
+    { questions: [BUDGET, areas] },
+    { hasUI: false, select: ["large — xhigh reasoning"], input: ["1"] },
+  );
+
+  assert.deepEqual(dialogs, [], "no select, no input — scripted answers go unused");
+  assert.deepEqual(widgets, []);
+  assert.deepEqual(notifications, []);
+  assert.equal(
+    text,
+    [
+      "ask_question: this session has no dialog UI, so nothing was shown to the user. Ask the questions below in plain text in your reply, " +
+        "then end your turn and wait for the user's answer. Do not answer them yourself.",
+      "",
+      "1. Budget: Which reasoning budget should pstack use?",
+      "   - large — xhigh reasoning",
+      "   - medium — high reasoning",
+      "   - small — medium reasoning",
+      "2. Areas: Which areas matter most? (any number of them)",
+      "   - Setup and config",
+      "   - Code review",
+    ].join("\n"),
+  );
+  assert.deepEqual(result.details, { outcome: "no-ui", answers: [] });
+});

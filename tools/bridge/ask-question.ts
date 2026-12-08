@@ -156,6 +156,19 @@ function textResult(text: string, details: AskQuestionDetails): AgentToolResult<
   return { content: [{ type: "text", text }], details };
 }
 
+const NO_UI_GUIDANCE =
+  "ask_question: this session has no dialog UI, so nothing was shown to the user. " +
+  "Ask the questions below in plain text in your reply, then end your turn and wait for the user's answer. Do not answer them yourself.";
+
+/** The questions laid out for the model to paste into its reply: `label: question` (when they differ), then the options. */
+export function noUiText(asked: readonly AskedQuestion[]): string {
+  const lines = asked.flatMap((question) => [
+    `${question.index}. ${question.label}${question.label === question.base.question ? "" : `: ${question.base.question}`}${question.multi ? " (any number of them)" : ""}`,
+    ...question.options.map((option) => `   - ${option}`),
+  ]);
+  return [NO_UI_GUIDANCE, "", ...lines].join("\n");
+}
+
 export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuestionDetails> = {
   name: ASK_QUESTION_TOOL,
   label: "Ask question",
@@ -177,6 +190,8 @@ export const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuesti
     if (ctx.sessionManager.getHeader()?.parentSession) return textResult(SUBAGENT_FALLBACK, { outcome: "subagent", answers: [] });
 
     const asked = toAsked(params.questions);
+    // Print and JSON mode: no dialog is possible, so the model asks in its reply and yields the turn.
+    if (!ctx.hasUI) return textResult(noUiText(asked), { outcome: "no-ui", answers: [] });
     const answers: QuestionAnswer[] = [];
     for (const question of asked) {
       if (question.multi) {
