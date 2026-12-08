@@ -3,7 +3,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { ensureUpstream, FetchError, hasCachedCommit, readPluginVersion } from "./ensure.ts";
+import { ensureUpstream, FetchError, hasCachedCommit, readCachedPluginVersion, readPluginVersion } from "./ensure.ts";
 import type { UpstreamEvent } from "./ensure.ts";
 import { tarballPath } from "./paths.ts";
 import { cloneShallow, createUpstreamFixture, git } from "./testing/fixture.ts";
@@ -43,6 +43,7 @@ test("ensureUpstream fetches the Ref at depth 1 into the bare cache and checks i
   assert.equal(git(["--git-dir", bare, "cat-file", "-t", fx.first], fx.root).trim(), "commit");
   assert.equal(git(["--git-dir", bare, "rev-parse", "--is-shallow-repository"], fx.root).trim(), "true");
   assert.match(git(["--git-dir", bare, "ls-tree", fx.first, "scripts/tool.sh"], fx.root), /^100755/, "exec bit lives in git, not on disk");
+  assert.equal(readCachedPluginVersion(cacheDir, fx.first), "0.0.1", "version readable straight from the bare cache");
   assert.deepEqual(events.map((e) => e.type), ["fetch", "checkout"]);
 });
 

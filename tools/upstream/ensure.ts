@@ -69,12 +69,11 @@ export class FetchError extends Error {
   }
 }
 
-const PLUGIN_JSON = join("pstack", "plugin.json");
+const PLUGIN_JSON = "pstack/plugin.json"; // git tree path: always POSIX
 
 /** `version` of `pstack/plugin.json` inside a checkout. */
 export function readPluginVersion(checkoutDir: string): string {
-  const file = join(checkoutDir, PLUGIN_JSON);
-  let raw: unknown;
+  const file = join(checkoutDir, PLUGIN_JSON);  let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(file, "utf8"));
   } catch (err) {
@@ -168,10 +167,30 @@ function extractInto(tarFile: string, checkoutDir: string): void {
   const staging = mkdtempSync(join(dirname(checkoutDir), `.${basename(checkoutDir)}.staging-`));
   try {
     const root = extractTar(tarFile, staging);
-    if (existsSync(checkoutDir)) rmSync(checkoutDir, { recursive: true, force: true });
-    renameSync(root, checkoutDir);
+    if (existsSync(checkoutDir)) rmSync(checkoutDir, RM_OPTIONS);
+    renameWithRetry(root, checkoutDir);
   } finally {
-    rmSync(staging, { recursive: true, force: true });
+    rmSync(staging, RM_OPTIONS);
+  }
+}
+
+// Windows: a virus scanner or the search indexer may still hold a handle on a freshly
+// extracted tree for a moment, which makes renaming its directory fail with EPERM/EBUSY.
+const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const RENAME_ATTEMPTS = 30;
+const RENAME_DELAY_MS = 100;
+const RM_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
+
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!RENAME_RETRY_CODES.has(code ?? "") || attempt >= RENAME_ATTEMPTS) throw err;
+      sleep(RENAME_DELAY_MS);
+    }
   }
 }
 
@@ -181,7 +200,7 @@ function materializeFromCache(bare: string, ref: string, checkoutDir: string): v
     archiveToTar(bare, ref, tarFile);
     extractInto(tarFile, checkoutDir);
   } finally {
-    rmSync(tarFile, { force: true });
+    rmSync(tarFile, RM_OPTIONS);
   }
 }
 
