@@ -1,8 +1,11 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ensureProfiles } from "../bridge/profiles.ts";
 import { writeLock } from "../upstream/lock.ts";
 import { REPO_ROOT } from "../upstream/paths.ts";
 import { FIXTURE_VERSION, SKILL_TEXT } from "./testing/fixture.ts";
@@ -47,7 +50,7 @@ test("main() runs the whole pipeline: adapter copied byte for byte, adapter line
   const fx = fixture(t);
   const outDir = join(fx.root, "build");
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
-  const { result: code, out } = capture(() => main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir }));
+  const { result: code, out } = capture(() => main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir, bridgeDir: fx.bridgeDir }));
   assert.equal(code, 0);
 
   // The Adapter is the source file, byte for byte, at docs/harness/pi-electron.md.
@@ -78,8 +81,8 @@ test("main() runs the whole pipeline: adapter copied byte for byte, adapter line
 
   // The summary names what was done.
   assert.equal(out.length, 2, out.join("\n"));
-  // 14 files come from the fixture's Upstream (EXPECTED_FILES minus the 4 generated), plus the adapter and 3 Profiles.
-  assert.match(out[0], new RegExp(`^build: pistack ${FIXTURE_VERSION}-pi.1 -> .+ \\(18 files, 2 executable\\)$`));
+  // 10 files from the fixture's Upstream, the adapter, 3 Profiles, 3 generated text files, the bridge stand-in's 2 modules.
+  assert.match(out[0], new RegExp(`^build: pistack ${FIXTURE_VERSION}-pi.1 -> .+ \\(19 files, 2 executable\\)$`));
   assert.equal(
     out[1],
     `build: 2 skills, 1 SKILL.md with the adapter line; 1 link points at ${REPO}/blob/${fx.lock.ref.slice(0, 7)}/pstack/…; worktree-audit.sh reads Pi sessions`,
@@ -92,7 +95,7 @@ test("main() prints every problem and exits 1 without writing a tree when a chec
   // An adapter without the row for the one Cursor name the fixture's skill uses.
   const adapterPath = join(fx.root, "adapter-without-row.md");
   writeFileSync(adapterPath, ADAPTER_BYTES.toString("utf8").replaceAll("`Task`", "`Agent`"));
-  const { result: code, err } = capture(() => main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir, adapterPath }));
+  const { result: code, err } = capture(() => main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir, adapterPath, bridgeDir: fx.bridgeDir }));
   assert.equal(code, 1);
   assert.deepEqual(err, ["build: FAIL pi-electron adapter has no row for `Task`, used by alpha"]);
   assert.ok(!existsSync(outDir), "nothing is written on failure");
@@ -101,7 +104,7 @@ test("main() prints every problem and exits 1 without writing a tree when a chec
 test("main() fails with the fix named when the Adapter source is missing", (t) => {
   const fx = fixture(t);
   const { result: code, err } = capture(() =>
-    main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir: join(fx.root, "build"), adapterPath: join(fx.root, "gone.md") }),
+    main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir: join(fx.root, "build"), adapterPath: join(fx.root, "gone.md"), bridgeDir: fx.bridgeDir }),
   );
   assert.equal(code, 1);
   assert.equal(err.length, 1);
@@ -112,7 +115,7 @@ test("main() exits 1 and names the fix when the checkout is missing", (t) => {
   const fx = fixture(t);
   const outDir = join(fx.root, "build");
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
-  const { result: code, err } = capture(() => main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: join(fx.root, "gone"), outDir }));
+  const { result: code, err } = capture(() => main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: join(fx.root, "gone"), outDir, bridgeDir: fx.bridgeDir }));
   assert.equal(code, 1);
   assert.deepEqual(err, [`build: ${join(fx.root, "gone")} is not an Upstream checkout; run \`npm run upstream:fetch\` first`]);
   assert.ok(!existsSync(outDir));
@@ -122,7 +125,7 @@ test("the whole tree is exactly the copied files plus the adapter and the three 
   const fx = fixture(t);
   const outDir = join(fx.root, "build");
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
-  assert.equal(main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir }), 0);
+  assert.equal(main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir, bridgeDir: fx.bridgeDir }), 0);
   const written = paths(scanTree(outDir));
   assert.deepEqual(written.filter((p) => p.startsWith("docs/guide/")), ["docs/guide/01-setup.md", "docs/guide/02-poteto-mode.md", "docs/guide/README.md", "docs/guide/images/pic.jpg"]);
   assert.deepEqual(written.filter((p) => !p.startsWith("docs/guide/")), [
@@ -133,6 +136,7 @@ test("the whole tree is exactly the copied files plus the adapter and the three 
     "agents/poteto-agent.md",
     "agents/pstack-worker.md",
     ADAPTER_PATH,
+    "extensions/helper.ts",
     "extensions/pstack-bridge.ts",
     "package.json",
     "skills/alpha/SKILL.md",
@@ -141,4 +145,48 @@ test("the whole tree is exactly the copied files plus the adapter and the three 
     "skills/beta/SKILL.md",
     WORKTREE_AUDIT_PATH,
   ]);
+});
+
+test("main() ships the real bridge: every non-test tools/bridge/*.ts byte-identical under extensions/, each ./x.ts import resolving in the tree", (t) => {
+  const fx = fixture(t);
+  const outDir = join(fx.root, "build-real");
+  assert.equal(main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir }), 0);
+
+  // Independent walk of the source: top-level .ts files that are not tests (testing/ helpers are not modules).
+  const bridgeDir = fileURLToPath(new URL("../bridge/", import.meta.url));
+  const modules = readdirSync(bridgeDir, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith(".ts") && !e.name.endsWith(".test.ts"))
+    .map((e) => e.name)
+    .sort();
+  assert.ok(modules.includes("pstack-bridge.ts"), "the entry the manifest names");
+  assert.deepEqual(paths(scanTree(join(outDir, "extensions"))), modules);
+  for (const name of modules) {
+    const source = readFileSync(join(bridgeDir, name));
+    assert.ok(readFileSync(join(outDir, "extensions", name)).equals(source), `${name} copied verbatim`);
+    for (const match of source.toString("utf8").matchAll(/from "(\.\/[^"]+)"/g)) {
+      assert.ok(existsSync(join(outDir, "extensions", match[1]!)), `${name}: import ${match[1]} resolves inside extensions/`);
+    }
+  }
+  for (const name of readdirSync(bridgeDir)) {
+    if (name.endsWith(".test.ts") || name === "testing") assert.ok(!existsSync(join(outDir, "extensions", name)), `${name} is not shipped`);
+  }
+});
+
+test("the Profiles main() emits satisfy the bridge's self-write contract: written once, then a user's edits are kept", (t) => {
+  const fx = fixture(t);
+  const outDir = join(fx.root, "build-profiles");
+  assert.equal(main({ lockPath: fx.lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir }), 0);
+  const agentDir = mkdtempSync(join(tmpdir(), "pistack-cli-agent-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const sourcesDir = join(outDir, "agents");
+  const three = ["poteto-agent.md", "comment-sicko.md", "pstack-worker.md"];
+
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: three, kept: [], missing: [] }, "generator and bridge agree on the marker");
+  for (const name of three) assert.ok(readFileSync(join(agentDir, "agents", name)).equals(readFileSync(join(sourcesDir, name))), `${name} byte-identical`);
+
+  const mine = join(agentDir, "agents", "pstack-worker.md");
+  const edited = `${readFileSync(mine, "utf8")}Edited by the user.\n`;
+  writeFileSync(mine, edited);
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: [], kept: three, missing: [] }, "same version: untouched");
+  assert.equal(readFileSync(mine, "utf8"), edited);
 });

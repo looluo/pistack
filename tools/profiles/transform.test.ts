@@ -35,7 +35,7 @@ function read(outDir: string, rel: string): string {
 test("transformProfiles adds the three Profiles under agents/ — each 644, LF, marked with the build version — and leaves the copied files alone", () => {
   const fx = fixture();
   const outDir = join(fx.root, "build");
-  const result = buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, transform: transformProfiles });
+  const result = buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir: fx.bridgeDir, transform: transformProfiles });
 
   assert.deepEqual(paths(scanTree(outDir)), [...EXPECTED_FILES, ...PROFILE_PATHS].sort(), "copied files + the three Profiles, nothing else");
   assert.equal(result.files, EXPECTED_FILES.length + 3);

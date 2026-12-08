@@ -14,10 +14,11 @@
  *   #4  rewriteLinks           relative links that leave the tree point at the Lock's Ref
  *   #4  patchWorktreeAuditIn   worktree-audit.sh reads Pi's sessions dir
  *   #4  runChecks              the five red lines — TERMS parity, coverage, frontmatter, links, exec bits
+ * and, after the transform, `buildTree`'s own emit step (which the checks therefore never see):
+ *   #6  bridge modules         tools/bridge/*.ts → extensions/ (`bridgeDir`, not a Transform)
  *
  * A step that cannot do its job reports into `problems`; after the checks, one problem fails
- * the build before anything is written, and every problem is printed. Ticket #6's bridge step
- * belongs in the same list, after `transformProfiles`.
+ * the build before anything is written, and every problem is printed.
  *
  * Exit codes: 0 ok, 1 failure.
  */
@@ -29,9 +30,11 @@ import { bareRepoPath, listTree } from "../upstream/git.ts";
 import { readLock } from "../upstream/lock.ts";
 import type { Lock } from "../upstream/lock.ts";
 import { defaultBuildDir, defaultCacheDir, defaultCheckoutDir, LOCK_FILE, REPO_ROOT } from "../upstream/paths.ts";
-import { buildTree, BuildError } from "./build.ts";
+import { defaultBridgeDir } from "./bridge.ts";
+import { buildTree } from "./build.ts";
 import type { BuildContext, Transform } from "./build.ts";
 import { BuildProblems, runChecks } from "./checks.ts";
+import { BuildError } from "./error.ts";
 import { addAdapter, adapterLine, injectAdapterLines } from "./inject.ts";
 import { rewriteLinks, webRepoUrl } from "./links.ts";
 import { ADAPTER_PATH, ADAPTER_SOURCE, packageVersion } from "./manifest.ts";
@@ -48,6 +51,8 @@ export interface CliOptions {
   outDir?: string;
   /** The Adapter source the build copies; default `<repo>/docs/adapter/pi-electron.md`. */
   adapterPath?: string;
+  /** Default: `tools/bridge/` of this repo, copied verbatim into the tree's `extensions/`. */
+  bridgeDir?: string;
 }
 
 /** The Adapter's bytes exactly as committed — whatever their line endings — or a {@link BuildError} naming the file. */
@@ -119,6 +124,7 @@ export function main(opts: CliOptions = {}): number {
       lock,
       cacheDir: opts.cacheDir ?? defaultCacheDir(),
       outDir: opts.outDir ?? defaultBuildDir(),
+      bridgeDir: opts.bridgeDir ?? defaultBridgeDir(),
       transform: (files, ctx) => (built = step(files, ctx)),
     });
     const executables = Object.values(result.execBits).filter((mode) => mode === 0o755).length;

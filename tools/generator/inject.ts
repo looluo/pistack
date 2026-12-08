@@ -9,7 +9,7 @@
  * of 60 skills are wrapped here as in the Upstream's own Claude Code tree; {@link injectAdapterLines}
  * does the insertion (`:128-134`).
  */
-import { BuildError } from "./build.ts";
+import { BuildError } from "./error.ts";
 import { ADAPTER_PATH, ADAPTER_SOURCE } from "./manifest.ts";
 import { TERMS } from "./terms.ts";
 import type { TreeFile } from "./tree.ts";

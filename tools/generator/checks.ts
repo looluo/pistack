@@ -19,7 +19,7 @@
 import { bareRepoPath, listTree, readBlobs } from "../upstream/git.ts";
 import type { GitTreeEntry } from "../upstream/git.ts";
 import type { Lock } from "../upstream/lock.ts";
-import { BuildError } from "./build.ts";
+import { BuildError } from "./error.ts";
 import { ROUTE_KEY, matchTerms } from "./inject.ts";
 import { findDanglingLinks } from "./links.ts";
 import { ADAPTER_PATH } from "./manifest.ts";
