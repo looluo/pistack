@@ -168,7 +168,22 @@ export function resolveTarget(repo: string, to: string): ResolvedTarget {
       throw new ResolveError(`"${want}" is ambiguous on ${repo}: ${shas.join(", ")}`);
     }
   }
-  throw new ResolveError(`"${want}" is not a ref or commit prefix on ${repo}`);
+  throw new ResolveError(
+    `"${want}" is not a ref tip or commit prefix on ${repo}` +
+      (/^[0-9a-f]{4,39}$/i.test(want)
+        ? `; a short SHA only resolves to a branch or tag tip, use the full 40-char SHA for other commits`
+        : ""),
+  );
+}
+
+/**
+ * Resolve a short SHA against the bare cache (`git rev-parse --verify`): the offline / non-tip
+ * complement to {@link resolveTarget}, which only sees ref tips. Null when absent or ambiguous.
+ */
+export function resolveInCache(bare: string, prefix: string): string | null {
+  const r = probeGit(["--git-dir", bare, "rev-parse", "--verify", "--quiet", `${prefix}^{commit}`]);
+  const out = r.stdout.trim().toLowerCase();
+  return r.ok && /^[0-9a-f]{40}$/.test(out) ? out : null;
 }
 
 /** Write `git archive <ref>` (plain tar) to `tarFile`. */

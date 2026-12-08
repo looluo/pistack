@@ -11,7 +11,7 @@
 import { join } from "node:path";
 import { ensureUpstream } from "./ensure.ts";
 import type { EnsureOptions, UpstreamEvent } from "./ensure.ts";
-import { resolveTarget } from "./git.ts";
+import { bareRepoPath, resolveInCache, resolveTarget } from "./git.ts";
 import type { ResolvedTarget } from "./git.ts";
 import { readLock, writeLock } from "./lock.ts";
 import type { Lock } from "./lock.ts";
@@ -43,7 +43,8 @@ export interface BumpResult {
 export function bump(opts: BumpOptions): BumpResult {
   const from = readLock(opts.lockPath);
   const repo = opts.repo ?? from.repo;
-  const resolved = resolveTarget(repo, opts.to);
+  const cacheDir = opts.cacheDir ?? defaultCacheDir();
+  const resolved = resolve(repo, opts.to, cacheDir);
   if (resolved.sha === from.ref) {
     return { changed: false, from, to: from, resolved };
   }
@@ -51,7 +52,7 @@ export function bump(opts: BumpOptions): BumpResult {
   const { seedDir, archiveDir, retry, onEvent } = opts;
   const ensured = ensureUpstream({
     lock: { ...from, ref: resolved.sha },
-    cacheDir: opts.cacheDir ?? defaultCacheDir(),
+    cacheDir,
     checkoutDir: join(opts.upstreamDir ?? defaultUpstreamRoot(), resolved.sha),
     repo,
     seedDir,
@@ -62,4 +63,17 @@ export function bump(opts: BumpOptions): BumpResult {
   const next: Lock = { ...from, ref: resolved.sha, version: ensured.version, piBuild: from.piBuild + 1 };
   writeLock(opts.lockPath, next);
   return { changed: true, from, to: next, resolved };
+}
+
+/** `ls-remote` first; a short SHA it cannot see may still sit in the bare cache. */
+function resolve(repo: string, to: string, cacheDir: string): ResolvedTarget {
+  try {
+    return resolveTarget(repo, to);
+  } catch (err) {
+    const prefix = to.trim().toLowerCase();
+    if (!/^[0-9a-f]{4,39}$/.test(prefix)) throw err;
+    const sha = resolveInCache(bareRepoPath(cacheDir), prefix);
+    if (!sha) throw err;
+    return { sha, name: null, matched: "prefix" };
+  }
 }

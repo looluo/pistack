@@ -114,3 +114,16 @@ test("bump to a SHA the remote does not have fails and leaves the Lock untouched
   assert.throws(() => bump({ to: `${"0".repeat(39)}1`, ...opts }), FetchError);
   assert.equal(readFileSync(lockPath, "utf8"), before);
 });
+
+test("a short SHA that is not a ref tip resolves through the bare cache once the cache holds it", (t) => {
+  const { fx, opts } = setup(t); // Lock at fx.latest (the only ref tip)
+  const first = bump({ to: fx.first, ...opts }); // full SHA: cache now holds the non-tip commit
+  assert.equal(first.changed, true);
+
+  const before = readFileSync(opts.lockPath, "utf8");
+  const back = bump({ to: fx.first.slice(0, 8), ...opts }); // short, non-tip: ls-remote cannot see it
+
+  assert.equal(back.changed, false);
+  assert.deepEqual(back.resolved, { sha: fx.first, name: null, matched: "prefix" });
+  assert.equal(readFileSync(opts.lockPath, "utf8"), before);
+});
