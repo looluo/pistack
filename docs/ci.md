@@ -28,7 +28,7 @@
 
 `tools/ci/smoke-scripts.sh` 从构建树里跑三个脚本，每个都必须退出 0：
 
-- `skills/show-me-your-work/scripts/log.sh`：写两行 TSV（表头 + 两行，`=` / `-` 开头的单元格被加上 `'`），参数个数不对时退出 1。
+- `skills/show-me-your-work/scripts/log.sh`：写一个 TSV 日志（表头 + 两行，`=` / `-` 开头的单元格被加上 `'`），参数个数不对时退出 1。
 - `skills/poteto-mode/scripts/worktree-audit.sh`：先 `--help`；再在一个临时 git 仓库（多挂一个 worktree、留一个未跟踪文件）上真跑一次，`PI_CODING_AGENT_DIR` 指向临时目录，并按 slug 规则放一份提到该 worktree 的 session 文件——所以 `LAST_CHAT` 必须有日期，这一条在 Windows 上验证 #4 的 `rg -0 | xargs -0`。
 - `skills/poteto-mode/scripts/watch-pr/watch-pr`：`--help`。首次运行 bootstrap 会 `bun install`（冷缓存需要网络）。
 
@@ -46,11 +46,11 @@ npm run ci:local
 
 ## 排除项
 
-`npm run test:upstream` 跑 `build/skills/*/scripts/test/` 里只依赖 Node 的文件：`chart`、`lean-deps`、`lean-steps`、`lean-view`、`messages`（86 个用例），POSIX 上再加 `pipeline`。其余的列在 `tools/ci/upstream-tests.ts` 的 `LEFT_OUT` 里，原因如下；Bump 带进来一个没归类的新测试文件时命令直接失败，不会悄悄跳过：
+`npm run test:upstream` 跑 `build/skills/*/scripts/test/` 里只依赖 Node 的文件：`chart`、`lean-deps`、`lean-steps`、`lean-view`、`messages`（86 个用例），POSIX 上再加 `pipeline`（15 个，共 101）。其余的列在 `tools/ci/upstream-tests.ts` 的 `LEFT_OUT` 里，原因如下；Bump 带进来一个没归类的新测试文件时命令直接失败，不会悄悄跳过：
 
 - **Java / TLC**（`cli`、`corpus`、`plain-tlc`、`tlc-out`、`config-fuzz`、`differential`）：要 `mise install java@temurin-25 tla2tools` 或 `TLA2TOOLS` + `JAVA`；`statechart` 在 v1 是 known-gap（plan §10），CI 不装。
 - **Lean 4.34.1**（`lean-cli`、`lean-live`）。
-- **fast-check**（`lean-attribute`，以及 `config-fuzz` / `differential` 的 import）：上游 `statechart` 包的 devDependency，上游 CI 用 `npm install --no-save` 装它；这里不装。
+- **fast-check**（`lean-attribute`、`lean-render`，以及 `config-fuzz` / `differential` 的 import）：上游 `statechart` 包的 devDependency，上游 CI 用 `npm install --no-save` 装它；这里不装。
 - **联网 `npm install`**（`render`、`lean-render`）：首次运行会把 pele、mermaid、jsdom 装进 `~/.cache/statechart/`。
 
-不在这个范围内的还有三处依赖 runner 的假设，第一次真实运行（`pending-ci`）才能证实：`actions/cache` 对 `~/.cache/pistack` 的还原、Windows runner 的 `choco install jq ripgrep`、以及 `upload-artifact` 是否保留执行位（#10 若要保险，按 plan §9 用 `git update-index --chmod=+x` 从 `execBits` 重新加位）。
+POSIX 专有的几步（`check:execbits`、`pipeline`、bun 测试、无头冒烟）除 Windows 外也在一台真实 Linux 上按上面的顺序跑绿过；runner 上仍算 `pending-ci`，还有三处依赖 runner 的假设要等第一次真实运行证实：`actions/cache` 对 `~/.cache/pistack` 的还原、Windows runner 的 `choco install jq ripgrep`、以及 `upload-artifact` 是否保留执行位（#10 若要保险，按 plan §9 用 `git update-index --chmod=+x` 从 `execBits` 重新加位）。
