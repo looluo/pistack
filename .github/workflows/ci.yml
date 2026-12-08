@@ -1,0 +1,137 @@
+# CI — the gate for pull requests and for pushes to main and integrate/** (ticket #9, docs/ci.md).
+#
+#   Ubuntu   fetch the pinned Upstream → build (its five red lines fail the job) → unit tests →
+#            tsc → exec bits on disk → headless smoke → upload the build tree (the dist job, #10,
+#            consumes it) → the Upstream's own script tests that need nothing but Node → bun tests
+#   Windows  build, then Git Bash runs log.sh, worktree-audit.sh and watch-pr from the tree; each
+#            must exit 0 (Windows is a first-class citizen, plan §9)
+#
+# `npm run ci:local` runs the same commands on a developer machine.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, "integrate/**"]
+
+# A new push to a PR supersedes its older run. Branch pushes always run to the end: #10 reads
+# the artifact of the run for that exact commit.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu — build, checks, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install (TypeScript, @types/node, the pi SDK)
+        run: npm ci
+
+      # The bare repo the Lock's Ref is read from (bytes and exec bits). Keyed on the Lock, so a
+      # bump starts a new entry and a warm one makes the next fetch a cache hit with no download.
+      - name: Cache the Upstream bare repo (~/.cache/pistack)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pistack
+          key: upstream-${{ runner.os }}-${{ hashFiles('upstream.lock.json') }}
+
+      - name: Fetch the pinned Upstream
+        run: npm run upstream:fetch
+
+      - name: Build (a red line fails the job)
+        run: npm run build
+
+      - name: Unit tests (generator, bridge, upstream, exec-bit check)
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Exec bits on disk are the modes git holds for the Ref (POSIX only)
+        run: npm run check:execbits
+
+      - name: Headless smoke — the build tree loads under the pi SDK and the bridge injects
+        run: npm run smoke:headless
+
+      # Before the script tests: `bun install` below writes node_modules into the tree, and the
+      # dist branch must be exactly the generator's output.
+      - name: Upload the build tree (for #10)
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-tree
+          path: build/
+          if-no-files-found: error
+          retention-days: 14
+
+      # statechart's tests that need nothing but Node; Java, Lean, fast-check and network are
+      # left out with the reason — see tools/ci/upstream-tests.ts.
+      - name: Upstream script tests (Node only)
+        run: npm run test:upstream
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      # poteto-mode's tests. Not offline: `bun install` fetches commander from the registry on a
+      # cold cache (the same bootstrap `watch-pr` does on first run).
+      - name: Upstream script tests (bun)
+        working-directory: build/skills/poteto-mode/scripts
+        run: |
+          bun install --frozen-lockfile
+          bun test watch-pr
+
+  windows:
+    name: Windows — build, Git Bash script smoke
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Cache the Upstream bare repo (~/.cache/pistack)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pistack
+          key: upstream-${{ runner.os }}-${{ hashFiles('upstream.lock.json') }}
+
+      - name: Fetch the pinned Upstream
+        run: npm run upstream:fetch
+
+      - name: Build
+        run: npm run build
+
+      # worktree-audit.sh needs jq and rg; git and gh come with the runner.
+      - name: jq and ripgrep
+        run: |
+          command -v jq >/dev/null || choco install -y --no-progress jq
+          command -v rg >/dev/null || choco install -y --no-progress ripgrep
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      # log.sh, worktree-audit.sh (jq / rg / gh) and watch-pr (bun), each exiting 0.
+      - name: Smoke the three scripts
+        run: bash tools/ci/smoke-scripts.sh build

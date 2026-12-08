@@ -1,0 +1,5 @@
+# Text files are LF in the working tree on every OS. The build tree copies this repo's bytes
+# verbatim (the bridge modules, the Adapter) and its tests assert LF, and bash cannot run a CRLF
+# script: a Windows checkout with core.autocrlf=true (the GitHub runner's default) would
+# otherwise build a different tree than Ubuntu and fail the script smoke.
+* text=auto eol=lf
