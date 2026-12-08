@@ -7,6 +7,6 @@ test("packageRootFromModuleUrl: the package root is two directories above the en
   const [url, expected] =
     process.platform === "win32"
       ? ["file:///C:/Users/u/.pi/agent/git/github.com/looluo/pistack/extensions/pstack-bridge.ts", "C:\\Users\\u\\.pi\\agent\\git\\github.com\\looluo\\pistack"]
-      : ["file:///home/u/.pi/agent/git/github.com/looluo/pistack/extensions/pstack-bridge.ts", "/home/u/.pi/agent/git/github.com/looloo/pistack"];
+      : ["file:///home/u/.pi/agent/git/github.com/looluo/pistack/extensions/pstack-bridge.ts", "/home/u/.pi/agent/git/github.com/looluo/pistack"];
   assert.equal(packageRootFromModuleUrl(url), expected);
 });

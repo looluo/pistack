@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeLock } from "../upstream/lock.ts";
 import { REPO_ROOT } from "../upstream/paths.ts";
-import { buildTree } from "./build.ts";
-import { checkExecBitsOnDisk, main } from "./execbits-check.ts";
+import { main as build } from "./cli.ts";
 import type { CliOptions } from "./cli.ts";
+import { checkExecBitsOnDisk, main } from "./execbits-check.ts";
 import { ADAPTER_SOURCE } from "./manifest.ts";
 import { createGeneratorFixture } from "./testing/fixture.ts";
 import type { GeneratorFixture } from "./testing/fixture.ts";
@@ -112,10 +112,10 @@ function built(t: TestContext): Built {
   const fx = createGeneratorFixture();
   t.after(fx.cleanup);
   const lockPath = join(fx.root, "upstream.lock.json");
-  const lock = { ...fx.lock, repo: REPO };
-  writeLock(lockPath, lock);
+  writeLock(lockPath, { ...fx.lock, repo: REPO });
   const outDir = join(fx.root, "build");
-  assert.equal(buildTree({ upstreamDir: fx.upstreamDir, lock, cacheDir: fx.cacheDir, outDir, bridgeDir: fx.bridgeDir }).files, 15);
+  // The generator's own CLI, pipeline and all: that is the tree `main()` below re-plans.
+  assert.equal(capture(() => build({ lockPath, cacheDir: fx.cacheDir, upstreamDir: fx.upstreamDir, outDir, bridgeDir: fx.bridgeDir })).result, 0);
   return { ...fx, lockPath, outDir };
 }
 
@@ -148,8 +148,9 @@ test("main() exits 0 for the tree buildTree wrote, and 1 naming the file once a 
   const fresh = capture(() => main(options(b)));
   assert.equal(fresh.result, 0, fresh.err.join("\n"));
   assert.deepEqual(fresh.err, []);
-  // 15 files in the fixture tree; two are 100755 upstream: run.sh and worktree-audit.sh.
-  assert.deepEqual(fresh.out, ["execbits: 15 files, 2 executable; on-disk modes match the build tree"]);
+  // 19 files as `npm run build` writes them for this fixture (15 copied and generated, the adapter, 3 Profiles);
+  // two are 100755 upstream: run.sh and worktree-audit.sh.
+  assert.deepEqual(fresh.out, ["execbits: 19 files, 2 executable; on-disk modes match the build tree"]);
 
   const script = at(b.outDir, EXEC_FILE);
   chmodSync(script, 0o644);

@@ -1,7 +1,8 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureUpstream, FetchError, hasCachedCommit, readCachedPluginVersion, readPluginVersion } from "./ensure.ts";
 import type { UpstreamEvent } from "./ensure.ts";
@@ -17,6 +18,21 @@ function fixture(t: TestContext): UpstreamFixture {
 
 function pluginVersion(dir: string): string {
   return JSON.parse(readFileSync(join(dir, "pstack", "plugin.json"), "utf8")).version;
+}
+
+/**
+ * A repository that shares no commit with any fixture: one commit of other content. Two fixtures
+ * made within the same second share their commit SHAs — same trees, same author, timestamps to
+ * the second — so on a fast machine "another fixture" is the same upstream, not another one.
+ */
+function unrelatedRepo(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "pistack-unrelated-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(["init", "-q", "-b", "main", dir], dir);
+  writeFileSync(join(dir, "other.txt"), "not pstack\n");
+  git(["add", "-A"], dir);
+  git(["commit", "-q", "-m", "unrelated"], dir);
+  return dir;
 }
 
 test("ensureUpstream fetches the Ref at depth 1 into the bare cache and checks it out as a plain tree", (t) => {
@@ -137,7 +153,7 @@ test("offline: when origin is unreachable the Ref is seeded from the local refer
 
 test("a seed clone that lacks the Ref is skipped", (t) => {
   const fx = fixture(t);
-  const other = fixture(t); // a different upstream: holds none of fx's commits
+  const seed = unrelatedRepo(t); // a different upstream: holds none of fx's commits, whatever the clock says
   const events: UpstreamEvent[] = [];
   assert.throws(
     () =>
@@ -145,7 +161,7 @@ test("a seed clone that lacks the Ref is skipped", (t) => {
         lock: { repo: UNREACHABLE(fx), ref: fx.first, version: "0.0.1", piBuild: 1 },
         cacheDir: join(fx.root, "cache"),
         checkoutDir: join(fx.root, ".upstream", fx.first), // production shape
-        seedDir: other.work,
+        seedDir: seed,
         archiveDir: null,
         retry: NO_RETRY,
         onEvent: (e) => events.push(e),
