@@ -62,9 +62,10 @@ test("buildTree writes a Pi package root: manifest, skills, guide and LICENSE, a
       name: "pistack",
       version: `${FIXTURE_VERSION}-pi.1`,
       type: "module",
+      peerDependencies: { typebox: "*" },
       pi: { extensions: ["./extensions/pstack-bridge.ts"], skills: ["./skills"], changelogPath: "./CHANGELOG.md" },
     },
-    "manifest carries no dependencies",
+    "manifest carries no dependencies: the host-provided packages are \"*\" peers",
   );
   assert.equal(read(outDir, "skills/alpha/SKILL.md").toString("utf8"), SKILL_TEXT);
   assert.equal(read(outDir, "LICENSE").toString("utf8"), LICENSE_TEXT);
@@ -223,6 +224,45 @@ test("fails with the fix named when the checkout or the bare cache is missing", 
     (err: unknown) => err instanceof BuildError && /upstream.git/.test(err.message) && /upstream:fetch/.test(err.message),
   );
   assert.ok(!existsSync(outDir), "nothing is written on failure");
+});
+
+test("a bridge module may import at run time only a host-provided package, declared as a peer: anything else fails the build, named, before anything is written", (t) => {
+  const fx = fixture();
+  const bridgeDir = join(fx.root, "bridge-imports");
+  const entry = 'import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";\nexport default function (pi: ExtensionAPI) {}\n';
+  const buildWith = (sibling: string, outDir: string) => {
+    rmSync(bridgeDir, { recursive: true, force: true });
+    mkdirSync(bridgeDir);
+    writeFileSync(join(bridgeDir, "pstack-bridge.ts"), entry);
+    writeFileSync(join(bridgeDir, "schemas.ts"), sibling);
+    return buildTree({ upstreamDir: fx.upstreamDir, lock: fx.lock, cacheDir: fx.cacheDir, outDir, bridgeDir });
+  };
+  t.after(() => rmSync(bridgeDir, { recursive: true, force: true }));
+
+  const ok = join(fx.root, "build-peers-ok");
+  const result = buildWith('import { Type } from "typebox";\nexport const schema = Type.Object({});\n', ok);
+  assert.equal(result.files, EXPECTED_FILES.length, "a declared peer builds, with the module in the tree");
+  assert.equal(read(ok, "extensions/schemas.ts").toString("utf8"), 'import { Type } from "typebox";\nexport const schema = Type.Object({});\n');
+
+  const undeclared = join(fx.root, "build-peers-undeclared");
+  assert.throws(
+    () => buildWith('import { StringEnum } from "@earendil-works/pi-ai";\nexport const s = StringEnum(["a"]);\n', undeclared),
+    (err: unknown) =>
+      err instanceof BuildError &&
+      /^extensions\/schemas\.ts imports @earendil-works\/pi-ai at run time, but the manifest does not declare it in peerDependencies/.test(err.message),
+  );
+  assert.ok(!existsSync(undeclared), "nothing is written on failure");
+
+  const foreign = join(fx.root, "build-peers-foreign");
+  assert.throws(
+    () => buildWith('import leftPad from "left-pad";\nexport const s = leftPad;\n', foreign),
+    (err: unknown) =>
+      err instanceof BuildError &&
+      /^extensions\/schemas\.ts imports left-pad at run time: the bridge may import only what the host supplies \(@earendil-works\/pi-ai, @earendil-works\/pi-agent-core, @earendil-works\/pi-coding-agent, @earendil-works\/pi-tui, typebox\)/.test(
+        err.message,
+      ),
+  );
+  assert.ok(!existsSync(foreign), "nothing is written on failure");
 });
 
 test("a transform step rewrites copied files before they are written, and sees the Lock and cacheDir", () => {

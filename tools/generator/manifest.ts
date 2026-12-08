@@ -14,6 +14,27 @@ export const CHANGELOG_PATH = "CHANGELOG.md";
 export const README_PATH = "README.md";
 export const SKILLS_DIR = "skills";
 
+/**
+ * Packages Pi itself supplies to extensions and skills (`docs/packages.md` → Declare dependencies).
+ * They are declared as `"*"` peers and never bundled: an installed copy would bypass the host's
+ * module mapping and duplicate its classes and registries.
+ */
+export const HOST_PROVIDED_PACKAGES = [
+  "@earendil-works/pi-ai",
+  "@earendil-works/pi-agent-core",
+  "@earendil-works/pi-coding-agent",
+  "@earendil-works/pi-tui",
+  "typebox",
+] as const;
+
+/**
+ * The host-provided packages the Bridge imports at runtime — the bridge's schemas are built with
+ * typebox's `Type` — each as a `"*"` peer. `manifest.test.ts` holds this list to what
+ * `tools/bridge/*.ts` really imports, and `buildTree` refuses a bridge module that imports a bare
+ * package the manifest does not declare (`bridge.ts` `assertBridgeImportsDeclared`).
+ */
+export const PEER_DEPENDENCIES: Readonly<Record<string, string>> = { typebox: "*" };
+
 /** dist version: the Upstream version as a prerelease of pistack, e.g. `0.15.51-pi.1`. */
 export function packageVersion(lock: Lock): string {
   return `${lock.version}-pi.${lock.piBuild}`;
@@ -25,6 +46,7 @@ export function renderManifest(lock: Lock): string {
     name: PACKAGE_NAME,
     version: packageVersion(lock),
     type: "module",
+    peerDependencies: PEER_DEPENDENCIES,
     pi: {
       extensions: [`./${BRIDGE_PATH}`],
       skills: [`./${SKILLS_DIR}`],
