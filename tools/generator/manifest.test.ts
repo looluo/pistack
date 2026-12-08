@@ -45,3 +45,10 @@ test("renderChangelog heads the entry with the package version, as pi's changelo
   assert.ok(text.endsWith("\n"), "trailing newline");
   assert.ok(!/\d{4}-\d{2}-\d{2}/.test(text), "no dates: the changelog is a pure function of the Lock");
 });
+
+test("renderChangelog links the commit only for an http(s) repo and never writes a local repo path", () => {
+  assert.match(renderChangelog(LOCK), /from \[ecaecf2\]\(https:\/\/github\.com\/cursor\/plugins\/commit\/ecaecf2a4bcdf75d2e0ebfcd3a20dcdbcb2320a8\)\./);
+  const local = renderChangelog({ ...LOCK, repo: "D:\\somewhere\\upstream.git" });
+  assert.match(local, /from `ecaecf2`\./);
+  assert.ok(!local.includes("D:") && !local.includes("\\"), "no host path");
+});

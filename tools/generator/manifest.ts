@@ -45,16 +45,13 @@ export function renderManifest(lock: Lock): string {
  * (`packages.md` → "Show a changelog"); pi compares only major.minor.patch, so `-pi.N` is free.
  */
 export function renderChangelog(lock: Lock): string {
-  const sha = lock.ref;
-  const commit = `${lock.repo.replace(/\/+$/, "")}/commit/${sha}`;
-  return [
-    "# Changelog",
-    "",
-    `## [${packageVersion(lock)}]`,
-    "",
-    `- Pi build ${lock.piBuild} of pstack ${lock.version}, from [${sha.slice(0, 7)}](${commit}).`,
-    "",
-  ].join("\n");
+  return ["# Changelog", "", `## [${packageVersion(lock)}]`, "", `- Pi build ${lock.piBuild} of pstack ${lock.version}, from ${commitRef(lock)}.`, ""].join("\n");
+}
+
+/** Short SHA, linked to the commit when `repo` is a URL. A local `repo` (tests, offline) is never written into the tree. */
+function commitRef(lock: Lock): string {
+  const short = lock.ref.slice(0, 7);
+  return /^https?:\/\//.test(lock.repo) ? `[${short}](${lock.repo.replace(/\/+$/, "")}/commit/${lock.ref})` : `\`${short}\``;
 }
 
 /** README skeleton: title and an install placeholder. The real README is ticket #11. */

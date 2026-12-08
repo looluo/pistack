@@ -77,6 +77,75 @@ export function readBlob(bare: string, ref: string, path: string): string {
   return inBare(bare, ["cat-file", "blob", `${ref}:${path}`]);
 }
 
+export type GitTreeMode = "100644" | "100755";
+
+export interface GitTreeEntry {
+  mode: GitTreeMode;
+  oid: string;
+  /** Path from the repository root, POSIX. */
+  path: string;
+}
+
+const TREE_MODES: readonly string[] = ["100644", "100755"];
+
+/**
+ * `git ls-tree -r -z <ref> -- <prefixes>`: every blob under `prefixes`, with the mode git holds
+ * for it. Modes are the only exec-bit source that survives a Windows checkout (README, #1).
+ * Symlinks (`120000`) and submodules (`160000`) are refused: pstack has none.
+ */
+export function listTree(bare: string, ref: string, prefixes: string[]): GitTreeEntry[] {
+  const args = ["--git-dir", bare, "ls-tree", "-r", "-z", ref, "--", ...prefixes];
+  const r = spawnSync("git", args, { encoding: "buffer", env: BASE_ENV, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error) throw new GitError(args, null, r.error.message);
+  if (r.status !== 0) throw new GitError(args, r.status, r.stderr.toString("utf8"));
+  const entries: GitTreeEntry[] = [];
+  for (const record of r.stdout.toString("utf8").split("\0")) {
+    if (record === "") continue;
+    const tab = record.indexOf("\t");
+    const [mode, type, oid] = record.slice(0, tab).split(" ");
+    const path = record.slice(tab + 1);
+    if (type !== "blob" || !TREE_MODES.includes(mode ?? "")) {
+      throw new GitError(args, null, `unsupported tree entry ${mode} ${type} at ${path}`);
+    }
+    entries.push({ mode: mode as GitTreeMode, oid: oid ?? "", path });
+  }
+  return entries;
+}
+
+/**
+ * `git cat-file --batch`: the committed bytes of many blobs in one git process, in request order.
+ * `null` where a path has no blob at `ref`. Unlike `git archive` this never applies
+ * `core.autocrlf` or `.gitattributes`, so Windows and Ubuntu read the same bytes.
+ */
+export function readBlobs(bare: string, ref: string, paths: string[]): (Buffer | null)[] {
+  if (paths.length === 0) return [];
+  const args = ["--git-dir", bare, "cat-file", "--batch"];
+  const input = Buffer.from(paths.map((p) => `${ref}:${p}\n`).join(""), "utf8");
+  // Size hint: the real tree is ~6 MB; leave room for growth before failing loudly.
+  const maxBuffer = 1024 * 1024 * 1024;
+  const r = spawnSync("git", args, { input, env: BASE_ENV, windowsHide: true, maxBuffer });
+  if (r.error) throw new GitError(args, null, r.error.message);
+  if (r.status !== 0) throw new GitError(args, r.status, r.stderr?.toString("utf8") ?? "");
+  const out = r.stdout;
+  const blobs: (Buffer | null)[] = [];
+  let pos = 0;
+  for (let i = 0; i < paths.length; i++) {
+    const eol = out.indexOf(0x0a, pos);
+    if (eol < 0) throw new GitError(args, null, `cat-file --batch: truncated after ${i} blob(s)`);
+    const header = out.subarray(pos, eol).toString("utf8").split(" ");
+    pos = eol + 1;
+    if (header[header.length - 1] === "missing") {
+      blobs.push(null);
+      continue;
+    }
+    const size = Number(header[2]);
+    if (!Number.isSafeInteger(size) || size < 0) throw new GitError(args, null, `cat-file --batch: bad header for ${paths[i]}`);
+    blobs.push(Buffer.from(out.subarray(pos, pos + size)));
+    pos += size + 1; // content followed by LF
+  }
+  return blobs;
+}
+
 export function isShallow(bare: string): boolean {
   return inBare(bare, ["rev-parse", "--is-shallow-repository"]).trim() === "true";
 }
