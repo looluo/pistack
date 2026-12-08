@@ -12,7 +12,12 @@
     "typecheck": "tsc -p tsconfig.json",
     "build": "node --disable-warning=ExperimentalWarning tools/generator/cli.ts",
     "upstream:fetch": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts fetch",
-    "upstream:bump": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts bump"
+    "upstream:bump": "node --disable-warning=ExperimentalWarning tools/upstream/cli.ts bump",
+    "check:execbits": "node --disable-warning=ExperimentalWarning tools/generator/execbits-check.ts",
+    "test:upstream": "node --disable-warning=ExperimentalWarning tools/ci/upstream-tests.ts",
+    "smoke:headless": "node --disable-warning=ExperimentalWarning tools/ci/headless-smoke.ts",
+    "smoke:scripts": "bash tools/ci/smoke-scripts.sh",
+    "ci:local": "npm run upstream:fetch && npm run build && npm test && npm run typecheck && npm run check:execbits && npm run smoke:headless && npm run test:upstream && npm run smoke:scripts"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.8.0",
