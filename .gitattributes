@@ -1,0 +1,6 @@
+# Pistack's own files are LF in the working tree on every OS: the profiles and the bridge
+# are copied and loaded byte for byte, and a test compares paths and lines.
+* text=auto eol=lf
+# The vendored copy is byte for byte what upstream ships, in both directions: no line-ending
+# detection and no conversion. A bump is verified by blob hash (docs/vendor-patches.md).
+vendor/pstack/** -text

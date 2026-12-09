@@ -1,0 +1,9 @@
+{
+  "name": "pistack",
+  "version": "0.15.51-pi.1",
+  "description": "Cursor's pstack plugin as a Pi package for pi-agent-electron: the upstream skills vendored, an adapter that maps Cursor names to the host, and one bridge extension.",
+  "type": "module",
+  "pi": {
+    "skills": ["./vendor/pstack/skills"]
+  }
+}

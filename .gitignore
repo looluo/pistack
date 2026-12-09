@@ -1,0 +1,7 @@
+# dev dependencies of the tests and the smoke (the package itself has none)
+node_modules/
+
+# scratch agent dir and HOME that `npm run smoke` writes to
+.tmp-agent/
+
+*.log
