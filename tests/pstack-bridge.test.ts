@@ -1,0 +1,294 @@
+/**
+ * The Bridge's tests, at its public seams: the entry (`pstackBridge`) driven through a stand-in `pi`
+ * and `ctx`, and the three pure functions the handler and the tools are built from. Plain
+ * `node --test`: the SDK is imported for types only, so only the host-provided `typebox` has to
+ * resolve, from node_modules. Nothing here touches the real `~/.pi/agent`: every agent dir is a
+ * temp folder, named through `PI_CODING_AGENT_DIR` for the handler.
+ */
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import type { TestContext } from "node:test";
+import { test } from "node:test";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AgentToolResult, BeforeAgentStartEvent, ExtensionAPI, ExtensionContext, NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
+import pstackBridge, {
+  ADAPTER_REL,
+  ENABLE_BUILTINS_REL,
+  MODELS_FILE,
+  PROFILE_FILES,
+  PSTACK_REL,
+  PSTACK_SECTION,
+  SUBAGENT_FALLBACK,
+  buildInjectionBlocks,
+  defaultSessionDir,
+  ensureProfiles,
+  parseMultiSelection,
+  readBuiltInEnabled,
+  resolveAgentDir,
+} from "../extensions/pstack-bridge.ts";
+
+/** The package root: `tests/` is one level under it, as `extensions/` is. */
+const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+type Handler = (event: unknown, ctx: unknown) => unknown;
+
+/** A registered tool as a test calls it: `execute` takes any arguments, as the host would pass them. */
+interface FakeTool {
+  name: string;
+  execute(toolCallId: string, params: unknown, signal: AbortSignal | undefined, onUpdate: undefined, ctx: unknown): Promise<AgentToolResult<unknown>>;
+}
+
+/** What the entry does to `pi`: the handlers and tools it registers, and the entries it appends. */
+function fakePi() {
+  const handlers: [name: string, handler: Handler][] = [];
+  const tools: FakeTool[] = [];
+  const entries: [customType: string, data: unknown][] = [];
+  return {
+    handlers,
+    tools,
+    entries,
+    on(name: string, handler: Handler) {
+      handlers.push([name, handler]);
+    },
+    registerTool(tool: FakeTool) {
+      tools.push(tool);
+    },
+    appendEntry(customType: string, data?: unknown) {
+      entries.push([customType, data]);
+    },
+    handler(name: string): Handler {
+      const found = handlers.filter(([n]) => n === name).map(([, h]) => h);
+      assert.equal(found.length, 1, `one ${name} handler`);
+      return found[0]!;
+    },
+    tool(name: string) {
+      const found = tools.filter((tool) => tool.name === name);
+      assert.equal(found.length, 1, `one ${name} tool`);
+      return found[0]!;
+    },
+  };
+}
+
+/** `before_agent_start` as the host builds it: the options are complete and `sections` is empty. */
+function hostEvent(cwd: string): BeforeAgentStartEvent {
+  const options = { selectedTools: ["read", "bash"], sections: {}, cwd } as unknown as NormalizedBuildSystemPromptOptions;
+  return { type: "before_agent_start", messageType: "user", prompt: "go", systemPrompt: "BASE", systemPromptOptions: options };
+}
+
+interface FakeCtxOptions {
+  hasUI?: boolean;
+  /** What the user picks per `ui.select` call; a dismissed dialog when the list runs out. */
+  select?: (string | undefined)[];
+  /** What the user types per `ui.input` call. */
+  input?: string[];
+  /** The parent's session file, as a child session's header records it. With the `pi-web:subagent` entry unless `forked`. */
+  parentSession?: string;
+  forked?: boolean;
+}
+
+/** A tool context: scripted dialogs, and spies on what the tools show the user. */
+function fakeCtx(opts: FakeCtxOptions = {}) {
+  const picks = [...(opts.select ?? [])];
+  const typed = [...(opts.input ?? [])];
+  const dialogs: { method: "select" | "input"; title: string; options?: string[] }[] = [];
+  const widgets: [key: string, lines: string[] | undefined][] = [];
+  const notifications: [message: string, type: string | undefined][] = [];
+  const cwd = PACKAGE_ROOT;
+  const ctx = {
+    hasUI: opts.hasUI ?? true,
+    cwd,
+    ui: {
+      select: async (title: string, options: string[]) => {
+        dialogs.push({ method: "select", title, options: [...options] });
+        return picks.length > 0 ? picks.shift() : undefined;
+      },
+      input: async (title: string) => {
+        dialogs.push({ method: "input", title });
+        return typed.length > 0 ? typed.shift() : undefined;
+      },
+      setWidget: (key: string, lines: string[] | undefined) => void widgets.push([key, lines === undefined ? undefined : [...lines]]),
+      notify: (message: string, type?: "info" | "warning" | "error") => void notifications.push([message, type]),
+    },
+    sessionManager: {
+      getSessionDir: () => "",
+      getHeader: () => (opts.parentSession ? { type: "session", version: 3, id: "child", timestamp: "", cwd, parentSession: opts.parentSession } : null),
+      getEntries: () =>
+        opts.parentSession && !opts.forked
+          ? [{ type: "custom", id: "e1", parentId: null, timestamp: "", customType: "pi-web:subagent", data: { parentSessionId: "parent" } }]
+          : [],
+    },
+  };
+  return { ctx: ctx as unknown as ExtensionContext, dialogs, widgets, notifications };
+}
+
+const textOf = (result: AgentToolResult<unknown>): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+
+/** Forward slashes, as the prompt carries a path on every OS. */
+const slashes = (p: string): string => p.replace(/\\/g, "/");
+
+/** A fresh temp folder, removed after the test. */
+function tempDir(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "pistack-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** Environment variables for one test, restored after it. */
+function useEnv(t: TestContext, vars: Record<string, string | undefined>): void {
+  const previous = Object.keys(vars).map((name) => [name, process.env[name]] as const);
+  for (const [name, value] of Object.entries(vars)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
+
+const BUDGET = { questions: [{ question: "Which reasoning budget should pstack use?", header: "Budget", options: ["large — xhigh reasoning", "medium — high reasoning", "small — medium reasoning"] }] };
+const TODOLIST = [
+  { content: "Frame", status: "completed" },
+  { content: "Fan out", status: "in_progress" },
+];
+
+test("parseMultiSelection reads option numbers, in any order and any separator, and reports what names no option", () => {
+  assert.deepEqual(parseMultiSelection("1,3,4", 5), { selected: [1, 3, 4], rejected: [] });
+  assert.deepEqual(parseMultiSelection("3 1，1;7;x", 5), { selected: [1, 3], rejected: ["7", "x"] });
+  assert.deepEqual(parseMultiSelection("", 5), { selected: [], rejected: [] });
+});
+
+test("resolveAgentDir follows the host's rule: PI_CODING_AGENT_DIR with ~ expanded, else ~/.pi/agent", () => {
+  assert.equal(resolveAgentDir({}, "/home/u"), join("/home/u", ".pi", "agent"));
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "~" }, "/home/u"), "/home/u");
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "~/scratch" }, "/home/u"), join("/home/u", "scratch"));
+  assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: join("/abs", "scratch") }, "/home/u"), join("/abs", "scratch"));
+  // The host's getAgentDir() also takes a Git-Bash drive path on Windows; the bridge must agree with it there.
+  if (process.platform === "win32") assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "/d/scratch" }, "/home/u"), "D:\\scratch");
+});
+
+test("buildInjectionBlocks names the vendored pstack, the adapter and the session dir; the models file only when it exists", (t) => {
+  const dir = tempDir(t);
+  const agentDir = join(dir, "agent");
+  const packageRoot = join(dir, "pkg");
+  mkdirSync(agentDir);
+  const input = { agentDir, packageRoot, sessionDir: join(dir, "sessions", "--proj--"), builtInEnabled: true };
+
+  const text = buildInjectionBlocks(input).join("\n");
+  assert.ok(text.includes(`<pstack-root path="${slashes(join(packageRoot, PSTACK_REL))}"/>`), text);
+  assert.ok(text.includes(`<pstack-adapter path="${slashes(join(packageRoot, ADAPTER_REL))}"/>`), text);
+  assert.ok(text.includes(`<pstack-session-dir path="${slashes(join(dir, "sessions", "--proj--"))}"/>`), text);
+  assert.ok(!text.includes("<pstack-models>"), "no models file: no models block");
+  assert.ok(!text.includes("unavailable"), "built-ins on: no warning line");
+
+  writeFileSync(join(agentDir, MODELS_FILE), "feature, refactoring: anthropic/claude-opus-5-5:xhigh\n");
+  const withModels = buildInjectionBlocks(input).join("\n");
+  assert.ok(withModels.includes("<pstack-models>\nfeature, refactoring: anthropic/claude-opus-5-5:xhigh\n</pstack-models>"), withModels);
+
+  const off = buildInjectionBlocks({ ...input, builtInEnabled: false }).join("\n");
+  assert.ok(off.includes("Agent tool (subagents) is unavailable") && off.includes(`node "${slashes(join(packageRoot, ENABLE_BUILTINS_REL))}"`), off);
+});
+
+test("ensureProfiles writes a missing Profile, keeps an existing one as the user left it, and reports one the package does not ship", (t) => {
+  const dir = tempDir(t);
+  const agentDir = join(dir, "agent");
+  const sourcesDir = join(dir, "pkg", "agents");
+  mkdirSync(sourcesDir, { recursive: true });
+  writeFileSync(join(sourcesDir, PROFILE_FILES[0]), "shipped\n");
+  writeFileSync(join(sourcesDir, PROFILE_FILES[1]), "shipped\n"); // PROFILE_FILES[2] is not shipped
+
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: [PROFILE_FILES[0], PROFILE_FILES[1]], kept: [], missing: [PROFILE_FILES[2]] });
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), "shipped\n");
+
+  writeFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "mine now\n");
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: [], kept: [PROFILE_FILES[0], PROFILE_FILES[1]], missing: [PROFILE_FILES[2]] });
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), "mine now\n", "a user's edit survives");
+});
+
+test("before_agent_start: the package's three Profiles land in the agent dir and one <pstack> section carries the hint", async (t) => {
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const event = hostEvent(PACKAGE_ROOT);
+  const seen = fakeCtx();
+
+  const returned = await pi.handler("before_agent_start")(event, seen.ctx);
+
+  assert.equal(returned, undefined, "a returned systemPrompt would replace the whole prompt");
+  assert.deepEqual(readdirSync(join(agentDir, "agents")).sort(), [...PROFILE_FILES].sort());
+  for (const name of PROFILE_FILES) assert.equal(readFileSync(join(agentDir, "agents", name), "utf8"), readFileSync(join(PACKAGE_ROOT, "agents", name), "utf8"));
+  const section = event.systemPromptOptions.sections[PSTACK_SECTION]!;
+  assert.ok(section.includes(`<pstack-adapter path="${slashes(join(PACKAGE_ROOT, ADAPTER_REL))}"/>`), section);
+  assert.ok(section.includes(`<pstack-session-dir path="${slashes(defaultSessionDir(PACKAGE_ROOT, agentDir))}"/>`), "an unpersisted session falls back to the cwd's default dir");
+});
+
+test("before_agent_start with the built-ins off: one prompt line with the enable command, and one warning to the user; with them on: neither", async (t) => {
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  const off = fakePi();
+  pstackBridge(off as unknown as ExtensionAPI);
+  const event = hostEvent(PACKAGE_ROOT);
+  const seen = fakeCtx();
+  await off.handler("before_agent_start")(event, seen.ctx);
+  await off.handler("before_agent_start")(hostEvent(PACKAGE_ROOT), seen.ctx); // every turn
+
+  const section = event.systemPromptOptions.sections[PSTACK_SECTION]!;
+  assert.ok(section.includes("unavailable") && section.includes(`node "${slashes(join(PACKAGE_ROOT, ENABLE_BUILTINS_REL))}"`), section);
+  assert.deepEqual(seen.notifications.map(([, type]) => type), ["warning"], "told once per session");
+
+  const on = fakePi();
+  pstackBridge(on as unknown as ExtensionAPI);
+  const eventOn = hostEvent(PACKAGE_ROOT);
+  const seenOn = fakeCtx();
+  writeFileSync(join(agentDir, "agents", "settings.json"), JSON.stringify({ version: 1, builtInEnabled: true })); // the agents/ dir exists: the profiles are in it
+  assert.equal(readBuiltInEnabled(agentDir), true);
+  await on.handler("before_agent_start")(eventOn, seenOn.ctx);
+  assert.ok(!eventOn.systemPromptOptions.sections[PSTACK_SECTION]!.includes("unavailable"));
+  assert.deepEqual(seenOn.notifications, []);
+});
+
+test("ask_question: the selected option flows back; a subagent and a session without a UI get text and open no dialog; a fork still asks", async (t) => {
+  useEnv(t, { PI_CODING_AGENT_DIR: tempDir(t) });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const ask = pi.tool("ask_question");
+  const picked = fakeCtx({ select: [BUDGET.questions[0]!.options[1]] });
+  const answered = await ask.execute("c1", BUDGET, undefined, undefined, picked.ctx);
+  assert.equal(textOf(answered), "Answers:\n1. Budget: medium — high reasoning");
+  assert.equal(picked.dialogs.length, 1);
+  assert.equal(picked.dialogs[0]!.method, "select");
+
+  const typed = fakeCtx({ input: ["1, 3"] });
+  const several = await ask.execute("c2", { questions: [{ question: "Which roles?", options: ["a", "b", "c"], allow_multiple: true }] }, undefined, undefined, typed.ctx);
+  assert.equal(typed.dialogs[0]!.method, "input", "Cursor's allow_multiple becomes one text reply");
+  assert.ok(textOf(several).endsWith("1. Which roles?: a; c"), textOf(several));
+
+  const inSubagent = fakeCtx({ parentSession: "parent.jsonl" });
+  assert.equal(textOf(await ask.execute("c4", BUDGET, undefined, undefined, inSubagent.ctx)), SUBAGENT_FALLBACK);
+  assert.equal(inSubagent.dialogs.length, 0);
+
+  const forked = fakeCtx({ parentSession: "source.jsonl", forked: true, select: [BUDGET.questions[0]!.options[2]] });
+  assert.equal(textOf(await ask.execute("c5", BUDGET, undefined, undefined, forked.ctx)), "Answers:\n1. Budget: small — medium reasoning");
+
+  const noUi = fakeCtx({ hasUI: false });
+  const plain = textOf(await ask.execute("c6", BUDGET, undefined, undefined, noUi.ctx));
+  assert.ok(plain.startsWith("ask_question: this session has no dialog UI") && plain.includes("- large — xhigh reasoning"), plain);
+  assert.equal(noUi.dialogs.length, 0);
+});
+
+test("todo_write records a pstack:todo entry and shows the list as the widget; an empty list clears both", async (t) => {
+  useEnv(t, { PI_CODING_AGENT_DIR: tempDir(t) });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const write = pi.tool("todo_write");
+  const seen = fakeCtx();
+  await write.execute("c1", { items: TODOLIST }, undefined, undefined, seen.ctx);
+  await write.execute("c2", { items: [] }, undefined, undefined, seen.ctx);
+  assert.deepEqual(pi.entries, [["pstack:todo", TODOLIST], ["pstack:todo", []]]);
+  assert.deepEqual(seen.widgets, [["pstack-todo", ["[x] Frame", "[>] Fan out"]], ["pstack-todo", undefined]]);
+});
