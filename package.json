@@ -4,10 +4,15 @@
   "description": "Cursor's pstack plugin as a Pi package for pi-agent-electron: the upstream skills vendored, an adapter that maps Cursor names to the host, and one bridge extension.",
   "type": "module",
   "pi": {
-    "skills": ["./vendor/pstack/skills"],
-    "extensions": ["./extensions/pstack-bridge.ts"]
+    "skills": [
+      "./vendor/pstack/skills"
+    ],
+    "extensions": [
+      "./extensions/pstack-bridge.ts"
+    ]
   },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
   },
@@ -17,6 +22,7 @@
     "smoke": "node tests/headless-smoke.ts"
   },
   "devDependencies": {
+    "@earendil-works/pi-ai": "^1.8.0",
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@types/node": "^24",
     "typescript": "^5.9"

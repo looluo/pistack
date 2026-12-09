@@ -13,8 +13,10 @@ import { test } from "node:test";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentToolResult, BeforeAgentStartEvent, ExtensionAPI, ExtensionContext, NormalizedBuildSystemPromptOptions } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import pstackBridge, {
   ADAPTER_REL,
+  BUDGET_TIERS,
   ENABLE_BUILTINS_REL,
   MODELS_FILE,
   PROFILE_FILES,
@@ -22,7 +24,9 @@ import pstackBridge, {
   PSTACK_SECTION,
   SUBAGENT_FALLBACK,
   buildInjectionBlocks,
+  clampTier,
   defaultSessionDir,
+  describeModels,
   ensureProfiles,
   parseMultiSelection,
   readBuiltInEnabled,
@@ -299,4 +303,52 @@ test("todo_write records a pstack:todo entry and shows the list as the widget; a
   await write.execute("c2", { items: [] }, undefined, undefined, seen.ctx);
   assert.deepEqual(pi.entries, [["pstack:todo", TODOLIST], ["pstack:todo", []]]);
   assert.deepEqual(seen.widgets, [["pstack-todo", ["[x] Frame", "[>] Fan out"]], ["pstack-todo", undefined]]);
+});
+
+test("clampTier takes the highest level the model has at or below the budget's, never off, never above the budget", () => {
+  assert.equal(clampTier(["off", "minimal", "low", "medium", "high"], "large"), "high", "no xhigh: one step lower, never max");
+  assert.equal(clampTier(["low", "high", "max"], "large"), "high", "max sits above pstack's ceiling");
+  assert.equal(clampTier(["low", "high", "max"], "medium"), "high");
+  assert.equal(clampTier(["low", "high", "max"], "small"), "low", "no medium: two steps down");
+  assert.equal(clampTier(["off", "high", "max"], "small"), undefined, "nothing at or below medium but off");
+  assert.equal(clampTier(["high"], "unlimited"), undefined, "not one of pstack's budgets");
+});
+
+/** Models as the scripted registry lists them: the two fields the host's thinking-level rule reads. */
+function fakeModel(provider: string, id: string, reasoning: boolean, thinkingLevelMap?: Record<string, string | null>): Model<Api> {
+  return { provider, id, reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) } as unknown as Model<Api>;
+}
+
+test("describeModels lists each provider/modelId once, sorted, with the host's own levels and a tier per budget", () => {
+  const models = [
+    fakeModel("zhipu", "glm-5", true, { xhigh: "max" }),
+    fakeModel("anthropic", "claude-opus-5-5", true),
+    fakeModel("zhipu", "glm-5", true, { xhigh: "max" }), // the same model twice: listed once
+    fakeModel("openai", "gpt-5-mini", false),
+  ];
+  assert.deepEqual(describeModels(models), [
+    { id: "anthropic/claude-opus-5-5", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
+    { id: "openai/gpt-5-mini", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
+    { id: "zhipu/glm-5", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
+  ]);
+});
+
+test("pstack_models answers compact JSON from the host's registry, and says so when there is none", async (t) => {
+  useEnv(t, { PI_CODING_AGENT_DIR: tempDir(t) });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const list = pi.tool("pstack_models");
+  const models = [fakeModel("zhipu", "glm-5.4", true, { low: "low", high: "high", max: "max", medium: null, minimal: null, off: null, xhigh: null }), fakeModel("deepseek", "deepseek-v4-pro", true, { high: "high", max: "max", low: null, minimal: null, medium: null })];
+  const ctx = { ...fakeCtx().ctx, modelRegistry: { getAvailable: () => models } } as unknown as ExtensionContext;
+  const listed = await list.execute("c1", {}, undefined, undefined, ctx);
+  assert.deepEqual(JSON.parse(textOf(listed)), {
+    budgetTiers: BUDGET_TIERS,
+    models: [
+      { id: "deepseek/deepseek-v4-pro", thinkingLevels: ["off", "high", "max"], tiers: { large: "high", medium: "high", small: null } },
+      { id: "zhipu/glm-5.4", thinkingLevels: ["low", "high", "max"], tiers: { large: "high", medium: "high", small: "low" } },
+    ],
+  });
+  const none = await list.execute("c2", {}, undefined, undefined, { ...fakeCtx().ctx, modelRegistry: undefined } as unknown as ExtensionContext);
+  assert.match(textOf(none), /pstack_models: this host exposes no model registry/);
+  assert.equal(none.isError, true);
 });

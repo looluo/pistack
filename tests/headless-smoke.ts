@@ -1,7 +1,7 @@
 /**
  * Headless smoke for the package: load it the way the host does — with the pi SDK's own
  * `DefaultResourceLoader`, from a settings file that names the package — then fire the bridge's
- * `before_agent_start` handler with a stand-in context, call its two tools, and run the one script
+ * `before_agent_start` handler with a stand-in context, call its three tools, and run the one script
  * the package ships. No Electron, no TTY, no LLM.
  *
  *   npm run smoke          (= node tests/headless-smoke.ts)
@@ -119,10 +119,28 @@ const entries: [customType: string, data: unknown][] = [];
 runtime.appendEntry = (customType: string, data?: unknown) => void entries.push([customType, data]);
 const uiCalls: string[] = [];
 
+/**
+ * The registry as the host reports it with the credentials of this machine: a scripted list, so
+ * the smoke needs none. Only `getAvailable` exists: the tool must never look elsewhere.
+ */
+const MODELS = [
+  { id: "glm-5", provider: "zhipu", reasoning: true, thinkingLevelMap: { xhigh: "max" } },
+  { id: "claude-opus-5-5", provider: "anthropic", reasoning: true },
+  { id: "gpt-5-mini", provider: "openai", reasoning: false },
+];
+
+/** What `pstack_models` must answer for {@link MODELS}: sorted ids, the host's levels, each budget pre-clamped downward. */
+const EXPECTED_MODELS = [
+  { id: "anthropic/claude-opus-5-5", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
+  { id: "openai/gpt-5-mini", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
+  { id: "zhipu/glm-5", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
+];
+
 function toolCtx(user: { hasUI?: boolean; parentSession?: string }, answer?: string) {
   return {
     hasUI: user.hasUI ?? true,
     cwd,
+    modelRegistry: { getAvailable: () => [...MODELS] },
     ui: {
       select: async (title: string, options: string[]) => {
         uiCalls.push(`select(${JSON.stringify(title)}, ${options.length} options)`);
@@ -161,6 +179,7 @@ const asked = await call("ask_question", budget, {}, BUDGET_OPTIONS[1]);
 const inSubagent = await call("ask_question", budget, { parentSession: "parent.jsonl" }, BUDGET_OPTIONS[1]);
 const noUi = await call("ask_question", budget, { hasUI: false }, BUDGET_OPTIONS[1]);
 const wrote = await call("todo_write", { items: TODOLIST });
+const listed = await call("pstack_models", {});
 const registered = [...(tools?.keys() ?? [])].sort();
 const parameterKeys = Object.fromEntries(
   [...(tools ?? [])].map(([name, { definition }]) => [name, Object.keys((definition.parameters as { properties?: object }).properties ?? {})]),
@@ -211,8 +230,12 @@ const checks: [string, boolean][] = [
   ["built-ins off: the line carries the enable command", section?.includes("unavailable") === true && section.includes(`node "${toSlash(script)}"`)],
   ["built-ins off: one warning to the user", warnedWhileOff === 1 && warnedTypeWhileOff === "warning"],
   ["three Profiles self-written into <agentDir>/agents", JSON.stringify(profilesOnDisk) === JSON.stringify(["comment-sicko.md", "poteto-agent.md", "pstack-worker.md"])],
-  ["ask_question and todo_write registered", JSON.stringify(registered) === JSON.stringify(["ask_question", "todo_write"])],
-  ["tool parameters are object schemas (the host's typebox resolved under the loader)", parameterKeys["ask_question"]?.join() === "questions" && parameterKeys["todo_write"]?.join() === "items"],
+  ["ask_question, pstack_models and todo_write registered", JSON.stringify(registered) === JSON.stringify(["ask_question", "pstack_models", "todo_write"])],
+  ["tool parameters are object schemas (the host's typebox resolved under the loader)", parameterKeys["ask_question"]?.join() === "questions" && parameterKeys["todo_write"]?.join() === "items" && parameterKeys["pstack_models"]?.join() === ""],
+  [
+    "pstack_models: sorted credentialed models with the host's levels and tiers clamped downward (the host's pi-ai resolved under the loader)",
+    listed.isError === false && listed.ui.length === 0 && JSON.stringify(JSON.parse(listed.text)) === JSON.stringify({ budgetTiers: { large: "xhigh", medium: "high", small: "medium" }, models: EXPECTED_MODELS }),
+  ],
   ["ask_question: the selected option flows back", asked.text === "Answers:\n1. Budget: medium — high reasoning" && asked.ui.length === 1],
   ["ask_question: a subagent gets the fallback text and opens no dialog", inSubagent.text === "You are a subagent; do not ask a human. Decide, act, and report what you chose and why." && inSubagent.ui.length === 0],
   ["ask_question: without a UI, plain-text guidance and no dialog", noUi.text.startsWith("ask_question: this session has no dialog UI") && noUi.ui.length === 0],
@@ -245,7 +268,7 @@ console.log(
       skillDiagnostics,
       section,
       warnedWhileOff,
-      tools: { registered, runs: { asked, inSubagent, noUi, wrote }, entries },
+      tools: { registered, runs: { asked, inSubagent, noUi, wrote, listed }, entries },
       script: { shipped, run1, run2, settingsMerged },
     },
     null,

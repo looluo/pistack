@@ -19,6 +19,10 @@
  *                 inside a subagent or in a session without a UI.
  *   todo_write    the todolist, replaced whole on every call: a `pstack:todo` session entry and
  *                 the `pstack-todo` widget above the editor.
+ *   pstack_models  read-only: the models the host can give a subagent, each with its thinking
+ *                 levels and the level pstack would use under each budget. `setup-pstack`
+ *                 detects with it: `pi --list-models` says only whether a model reasons, and the
+ *                 host clamps a missing level upward, which would spend above the budget.
  *
  * Turning the built-ins on is a shell step, `scripts/enable-builtins.mjs` at the package root:
  * it merge-writes `"builtInEnabled": true` into `<agentDir>/agents/settings.json`.
@@ -30,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentToolResult, BeforeAgentStartEvent, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import { Type } from "typebox";
+import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 
 // ---- Where things live -------------------------------------------------------------------------------------
 
@@ -473,6 +478,123 @@ const askQuestionTool: ToolDefinition<typeof AskQuestionParams, AskQuestionDetai
   },
 };
 
+// ---- pstack_models ----------------------------------------------------------------------------------------------
+
+export const PSTACK_MODELS_TOOL = "pstack_models";
+
+/**
+ * pstack's budgets (upstream `setup-pstack/SKILL.md:34-38`), each naming the effort a role with an
+ * `xhigh` default lands at: `large` keeps it, `medium` lowers it one step, `small` two, on the ladder
+ * `xhigh` > `high` > `medium` > `low`. No role runs above `xhigh`.
+ */
+export const BUDGET_TIERS = { large: "xhigh", medium: "high", small: "medium" } as const;
+export type BudgetTier = keyof typeof BUDGET_TIERS;
+
+/**
+ * pi's thinking levels in ascending order of cost, the order `getSupportedThinkingLevels` lists them in.
+ * `max` sits above pstack's ceiling, so a budget never selects it; it is here so a model's `max` ranks above its `xhigh`.
+ */
+export const THINKING_LADDER: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * The level a model runs at under a budget: the highest level in `levels`, the host's list for that
+ * model, that is at or below the budget's level. Downward on purpose: the host clamps a level a model
+ * lacks upward, to the next level it has (pi-ai `clampThinkingLevel`), which would spend above the
+ * budget. `off` is never the answer, nor is a tier pstack has no budget for: those give `undefined`,
+ * reported by the caller as a role that needs a choice.
+ */
+export function clampTier(levels: readonly string[], tier: string): string | undefined {
+  const target = Object.hasOwn(BUDGET_TIERS, tier) ? BUDGET_TIERS[tier as BudgetTier] : undefined;
+  if (target === undefined) return undefined;
+  const ceiling = THINKING_LADDER.indexOf(target);
+  let best: string | undefined;
+  let bestRank = 0; // below the lowest real level; `off` ranks 0 and never qualifies
+  for (const level of levels) {
+    const rank = THINKING_LADDER.indexOf(level);
+    // Unknown to pi, `off`, or above the budget: not a candidate.
+    if (rank <= 0 || rank > ceiling) continue;
+    if (rank >= bestRank) {
+      best = level;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+/** One model as the answer lists it. */
+export interface ModelReport {
+  /** `provider/modelId`: what the `Agent` tool's `model` takes, before any `:<thinking>` suffix. */
+  id: string;
+  /** The levels the host lets this model run at, low to high, pi-ai's list verbatim. */
+  thinkingLevels: string[];
+  /** For each budget, the level the model runs at ({@link clampTier}); `null` when it has none that low. */
+  tiers: Record<BudgetTier, string | null>;
+}
+
+/** The whole answer, before it is serialized. */
+export interface PstackModelsReport {
+  budgetTiers: typeof BUDGET_TIERS;
+  models: ModelReport[];
+}
+
+/** `models` of the answer: one entry per `provider/modelId`, repeats dropped, sorted by id in code-unit order. */
+export function describeModels(available: readonly Model<Api>[]): ModelReport[] {
+  const seen = new Set<string>();
+  const report: ModelReport[] = [];
+  for (const model of available) {
+    const id = `${model.provider}/${model.id}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const thinkingLevels = getSupportedThinkingLevels(model);
+    report.push({ id, thinkingLevels, tiers: { large: clampTier(thinkingLevels, "large") ?? null, medium: clampTier(thinkingLevels, "medium") ?? null, small: clampTier(thinkingLevels, "small") ?? null } });
+  }
+  return report.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+const PstackModelsParams = Type.Object({});
+
+type PstackModelsDetails = { outcome: "listed"; report: PstackModelsReport } | { outcome: "unavailable"; reason: string };
+
+const NO_REGISTRY =
+  "this host exposes no model registry to extensions (ctx.modelRegistry is missing), so the available models cannot be " +
+  "listed here. Ask the user which <provider>/<modelId> to use; `pi --list-models` names them, but not their thinking levels.";
+
+function modelsError(reason: string): AgentToolResult<PstackModelsDetails> {
+  return { content: [{ type: "text", text: `pstack_models: ${reason}` }], details: { outcome: "unavailable", reason }, isError: true };
+}
+
+const pstackModelsTool: ToolDefinition<typeof PstackModelsParams, PstackModelsDetails> = {
+  name: PSTACK_MODELS_TOOL,
+  label: "pstack models",
+  description:
+    "List the models this session can give a subagent, with the thinking levels each one supports and the level pstack " +
+    "would use for it under each budget (large, medium, small). Read-only, no arguments. Returns compact JSON: " +
+    '{ budgetTiers, models: [{ id: "provider/modelId", thinkingLevels, tiers: { large, medium, small } }] }. ' +
+    "Only models whose provider has working credentials appear. Use it for setup-pstack's Detect step and whenever a " +
+    "pstack skill needs a model id with a thinking level; `pi --list-models` does not say which levels a model has.",
+  promptSnippet: "List the models available for subagents with their thinking levels (pstack's setup-pstack uses it).",
+  promptGuidelines: [
+    "When a pstack skill asks for the available models or their thinking levels (setup-pstack step 1), call pstack_models; never shell out to `pi --list-models`.",
+    "Write a model into a pstack role line as `<id>:<level>`, taking the level from that model's `tiers` for the chosen budget, so it never exceeds the budget or the model.",
+  ],
+  parameters: PstackModelsParams,
+
+  async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+    // An old host, or a stand-in: no registry to ask. Reported, so the skill falls back to asking the user.
+    const registry = ctx.modelRegistry;
+    if (typeof registry?.getAvailable !== "function") return modelsError(NO_REGISTRY);
+    let available: unknown;
+    try {
+      available = registry.getAvailable();
+    } catch (err) {
+      return modelsError(`the host's model registry failed: ${(err as Error).message}`);
+    }
+    if (!Array.isArray(available)) return modelsError(`the host's model registry returned no model list (${typeof available}).`);
+    const report: PstackModelsReport = { budgetTiers: BUDGET_TIERS, models: describeModels(available as Model<Api>[]) };
+    return { content: [{ type: "text", text: JSON.stringify(report) }], details: { outcome: "listed", report } };
+  },
+};
+
 // ---- todo_write -------------------------------------------------------------------------------------------------
 
 export const TODO_ENTRY_TYPE = "pstack:todo";
@@ -547,5 +669,6 @@ export default function pstackBridge(pi: ExtensionAPI): void {
   });
 
   pi.registerTool(askQuestionTool);
+  pi.registerTool(pstackModelsTool);
   pi.registerTool(todoWriteTool(pi));
 }
