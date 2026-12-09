@@ -13,7 +13,7 @@
 
 - [ ] `/skill:setup-pstack`：第一个弹窗是 Step 0——模型先问是否打开 built-ins（单选，这是 `ask_question` 的 `ctx.ui.select`）。选是 → 它在 shell 跑 `node "<安装目录>/scripts/enable-builtins.mjs"` → 输出「enabled… kept: …」；`~/.pi/agent/agents/settings.json` 里 `"builtInEnabled": true`，其他键原样。模型说明：Agent 工具下一个会话才出现。
 - [ ] 随后弹出单选框「Budget」（三个选项原样）。选 `medium`。
-- [ ] Detect：模型跑了 `pi --list-models`，把 `<provider>/<model>:<level>` 写进角色行；`~/.pi/agent/pstack-models.md` 被整体覆盖，有 `# defaults: 3` 与 `# budget: medium (high)` 行。
+- [ ] Detect：模型调了 `pstack_models`（不是 `pi --list-models`），把 `<id>:<tier>` 写进角色行，档位都是该模型真实拥有的；`~/.pi/agent/pstack-models.md` 被整体覆盖，有 `# defaults: 3` 与 `# budget: medium (high)` 行。
 
 ## 3. 新会话：子代理与 widget
 
@@ -36,5 +36,5 @@
 
 ## 6. 收尾
 
-- [ ] `pi remove git:github.com/looluo/pistack@main`（或从 settings.json 删掉那一行）：skill 消失；`~/.pi/agent/agents/` 的三个 profile 留着（README 已知边界），要清就手删。
+- [ ] `pi remove git:github.com/looluo/pistack`（或从 settings.json 删掉那一行）：skill 消失；`~/.pi/agent/agents/` 的三个 profile 留着（README 已知边界），要清就手删。
 - [ ] 再装一次：三个 profile 已存在，不被覆盖（用户改过的内容仍在）。

@@ -5,3 +5,4 @@
 ## Consequences
 
 - adapter 的 Subagent fields 表必须显式写「未指明 `subagent_type` 也用 `pstack-worker`」，否则 arena 候选会落到内置 profile。
+- 三个 profile 都写 `extensions: pstack-bridge`：宿主默认不给子会话加载任何扩展，不写这一行，子代理就没有 `<pstack>` 注入与 `ask_question`。目录只广告 `setup-pstack`（其余 59 个 skill 上游带 `disable-model-invocation: true`），所以 profile 正文不说「目录列了 pstack skill」，而是给路径。

@@ -4,8 +4,9 @@
  * pistack root; it has no siblings. Public SDK API only: the SDK is imported for types, and the
  * one runtime import is the host-provided `typebox` (declared a `"*"` peer of the package).
  *
- * Every agent run, subagent sessions included (`before_agent_start`, each turn; the host rebuilds
- * `systemPromptOptions` from its base, so nothing accumulates):
+ * Every agent run (`before_agent_start`, each turn; the host rebuilds `systemPromptOptions` from its
+ * base, so nothing accumulates). Subagent sessions too, because each shipped Profile names this
+ * extension under `extensions:`; the host loads no extension in a child otherwise:
  *   1. Profiles — copy the three the package ships into `<agentDir>/agents/` when missing.
  *      An existing file is the user's: never touched.
  *   2. Prompt — one `<pstack>` section: the adapter hint (pstack skills use Cursor names), the

@@ -9,7 +9,7 @@ Cursor's [pstack](https://github.com/cursor/plugins/tree/main/pstack) plugin as 
 From GitHub, once this repository is pushed:
 
 ```bash
-pi install git:github.com/looloo/pistack@main
+pi install git:github.com/looluo/pistack
 ```
 
 Or from a local checkout (loaded in place, nothing is copied):
@@ -21,10 +21,10 @@ pi install /path/to/pistack
 In the app, where there is no terminal, the same install is one entry in the `packages` array of `~/.pi/agent/settings.json` (create the array when it is absent), then `/reload`:
 
 ```json
-{ "packages": ["git:github.com/looluo/pistack@main"] }
+{ "packages": ["git:github.com/looluo/pistack"] }
 ```
 
-A git package at `@main` follows the branch on every start and `/reload`; a commit ref stays pinned.
+A configured git package is not fetched at start or on `/reload`. Updates arrive through `pi update` or the Plugins page's Update button, and a source with a ref such as `@main` is treated as pinned there, with no update notice. Install without a ref, as above, unless you mean to pin a tag or a commit.
 
 Then, once per agent dir:
 
@@ -45,21 +45,21 @@ Then, once per agent dir:
 package.json              the Pi manifest: skills → vendor/pstack/skills, extension → extensions/pstack-bridge.ts
 vendor/pstack/            the upstream pstack: skills/, agents/, docs/guide/, docs/harness/claude-code.md, README, LICENSE
 docs/harness/pi-electron.md   the Adapter: every Cursor name a skill uses, mapped to this host
-extensions/pstack-bridge.ts   the Bridge: prompt injection, Profile self-write, ask_question, todo_write
+extensions/pstack-bridge.ts   the Bridge: prompt injection, Profile self-write, ask_question, todo_write, pstack_models
 agents/                   the three Profiles the bridge copies into ~/.pi/agent/agents/
 scripts/enable-builtins.mjs   turns Pi's built-in subagents on (merge-write)
 tests/                    node --test unit tests; npm run smoke loads the package under the real SDK
 docs/plan-v3.md, docs/vendor-patches.md, docs/verify/smoke.md, docs/adr/
 ```
 
-How a pstack run works here: the skill catalog advertises the 60 skills; the bridge's prompt line tells the model to read the adapter before following one; the adapter maps `Task` to `Agent`, `AskQuestion` to `ask_question`, the todolist to `todo_write`, model slugs to `provider/model:level`, and skips Cursor-only features. Skills that read transcripts use the `<pstack-session-dir>` the bridge injects. The three Profiles give delegates their tools, MCP servers and skill catalog; `pstack-worker` stands in for Cursor's `generalPurpose`.
+How a pstack run works here: Pi loads the 60 skills and advertises one of them, `setup-pstack`, in the catalog, because the other 59 carry `disable-model-invocation: true` upstream; the model reaches those by `/skill:<name>` or by path under `<pstack-root>/skills/`. The bridge's prompt line tells the model to read the adapter before following a skill; the adapter maps `Task` to `Agent`, `AskQuestion` to `ask_question`, the todolist to `todo_write`, model slugs to `provider/model:level` through `pstack_models`, and sends Cursor-only features, including the `/loop`, `/deslop`, `control-ui` and `create-skill` built-ins the skills name, to a skip line or a substitute. Skills that read transcripts use the `<pstack-session-dir>` the bridge injects. The three Profiles give delegates their tools, MCP servers and the bridge itself (`extensions: pstack-bridge`), so a delegate's prompt carries the same section; `pstack-worker` stands in for Cursor's `generalPurpose`.
 
 ## Known boundaries
 
 - **Same-name skills win over pstack's.** Pi keeps the first skill it discovers; a `tdd` or `teach` in `~/.agents/skills/` shadows the pstack one. Remove or rename the global copy to use pstack's.
-- **Profiles are written once.** A file already in `~/.pi/agent/agents/` is yours: a package update never overwrites it. Delete it and start a session to get the new default. `pi remove <source>` leaves the three files behind.
+- **Profiles are written once.** A file already in `~/.pi/agent/agents/` is yours: a package update never overwrites it. Delete it and start a session to get the new default. In particular, profiles written before the `extensions: pstack-bridge` line stay without it, and then no delegate gets the bridge; delete the three files once after updating. `pi remove <source>` leaves the three files behind.
 - **The adapter is a prompt hint, not a per-skill line.** Upstream inserts a line into 23 skills; here the bridge points at the adapter from the system prompt of every session, so it is always in context and fires a little less reliably when a skill is read.
-- **Thinking levels are clamped by the host.** `pi --list-models` says whether a model reasons, not at which levels, and the host runs a model at the nearest level it has when the asked one is missing. `setup-pstack` writes the level pstack's ladder names; on a model with sparse levels a role can run above its budget.
+- **Thinking levels are clamped by the host, upward first.** The host runs a model at the nearest level it has above the asked one, so a level the model lacks can spend above the budget. `setup-pstack` therefore writes the `tiers` that `pstack_models` reports, the highest level at or below the budget. On models with sparse levels the tiers collapse: a model with only `low` and `high` runs the same under `large` and `medium`.
 - **Two dead links.** The vendored README and `docs/guide/07-overnight.md` link into `automations/benny/`, which is not vendored (Cursor-only). The adapter maps Automations to a skip line.
 - **Nested subagents and codemode-driven subagents** are refused by the host; the adapter tells the main thread to do the fan-out.
 
