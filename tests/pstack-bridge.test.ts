@@ -162,6 +162,14 @@ test("parseMultiSelection reads option numbers, in any order and any separator, 
   assert.deepEqual(parseMultiSelection("", 5), { selected: [], rejected: [] });
 });
 
+test("the three shipped Profiles select the bridge, so a child session loads it (the host loads no extension in a child unless its Profile names one)", () => {
+  for (const name of PROFILE_FILES) {
+    const text = readFileSync(join(PACKAGE_ROOT, "agents", name), "utf8");
+    assert.match(text, /^extensions: pstack-bridge$/m, `${name} must name the bridge under extensions:`);
+    assert.ok(text.startsWith("---\n"), `${name}: frontmatter at byte 0, or the host sees no Profile`);
+  }
+});
+
 test("resolveAgentDir follows the host's rule: PI_CODING_AGENT_DIR with ~ expanded, else ~/.pi/agent", () => {
   assert.equal(resolveAgentDir({}, "/home/u"), join("/home/u", ".pi", "agent"));
   assert.equal(resolveAgentDir({ PI_CODING_AGENT_DIR: "~" }, "/home/u"), "/home/u");

@@ -4,6 +4,7 @@ description: A deranged comment-hater that savors deletion and condemns workarou
 tools: read, bash, edit, write, grep, find, ls
 load_skills: true
 mcp: off
+extensions: pstack-bridge
 ---
 
 # Comment Sicko
