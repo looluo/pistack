@@ -75,10 +75,32 @@ function fakePi() {
   };
 }
 
-/** `before_agent_start` as the host builds it: the options are complete and `sections` is empty. */
+/**
+ * `before_agent_start` as the SDK builds it: `sections` is empty, and `systemPrompt` is a getter that renders the
+ * sections, or shows the text a handler fixed in their place, as the request then does.
+ */
 function hostEvent(cwd: string): BeforeAgentStartEvent {
   const options = { selectedTools: ["read", "bash"], sections: {}, cwd } as unknown as NormalizedBuildSystemPromptOptions;
-  return { type: "before_agent_start", messageType: "user", prompt: "go", systemPrompt: "BASE", systemPromptOptions: options };
+  return {
+    type: "before_agent_start",
+    messageType: "user",
+    prompt: "go",
+    get systemPrompt() {
+      return options.forceSystemPrompt ?? Object.entries(options.sections).map(([name, content]) => `<${name}>\n${content}\n</${name}>`).join("\n\n");
+    },
+    systemPromptOptions: options,
+  };
+}
+
+/** The SDK's rule for a handler's result: a returned `systemPrompt` replaces the whole prompt for the run. */
+function applyResult(result: unknown, event: BeforeAgentStartEvent): void {
+  const systemPrompt = (result as { systemPrompt?: string } | undefined)?.systemPrompt;
+  if (systemPrompt !== undefined) event.systemPromptOptions.forceSystemPrompt = systemPrompt;
+}
+
+/** pi-memory's handler as it runs when its package is listed before pistack's: the prompt it sees, then its snapshot. */
+async function piMemoryLoadedFirst(event: Pick<BeforeAgentStartEvent, "systemPrompt">): Promise<{ systemPrompt: string }> {
+  return { systemPrompt: `${event.systemPrompt}\n\n## Memory\n(snapshot)` };
 }
 
 interface FakeCtxOptions {
@@ -231,7 +253,7 @@ test("before_agent_start: the package's three Profiles land in the agent dir and
 
   const returned = await pi.handler("before_agent_start")(event, seen.ctx);
 
-  assert.equal(returned, undefined, "a returned systemPrompt would replace the whole prompt");
+  assert.equal(returned, undefined, "the prompt is still built from its sections, so the handler replaces nothing");
   assert.deepEqual(readdirSync(join(agentDir, "agents")).sort(), [...PROFILE_FILES].sort());
   for (const name of PROFILE_FILES) assert.equal(readFileSync(join(agentDir, "agents", name), "utf8"), readFileSync(join(PACKAGE_ROOT, "agents", name), "utf8"));
   const section = event.systemPromptOptions.sections[PSTACK_SECTION]!;
@@ -262,6 +284,29 @@ test("before_agent_start with the built-ins off: one prompt line with the enable
   await on.handler("before_agent_start")(eventOn, seenOn.ctx);
   assert.ok(!eventOn.systemPromptOptions.sections[PSTACK_SECTION]!.includes("unavailable"));
   assert.deepEqual(seenOn.notifications, []);
+});
+
+test("before_agent_start after pi-memory, listed before pistack, replaced the whole prompt: the <pstack> section is sent after its text instead of being dropped", async (t) => {
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  writeFileSync(join(agentDir, MODELS_FILE), "bug-fix: inherit-parent\n");
+  mkdirSync(join(agentDir, "agents"));
+  writeFileSync(join(agentDir, "agents", "settings.json"), JSON.stringify({ version: 1, builtInEnabled: true }));
+  const event = hostEvent(PACKAGE_ROOT);
+
+  applyResult(await piMemoryLoadedFirst(event), event);
+  const fixedByMemory = event.systemPrompt;
+  applyResult(await pi.handler("before_agent_start")(event, fakeCtx().ctx), event);
+
+  assert.ok(fixedByMemory.endsWith("## Memory\n(snapshot)") && !fixedByMemory.includes("<pstack>"), "pi-memory fixed the prompt before the bridge ran");
+  assert.ok(event.systemPrompt.includes("## Memory\n(snapshot)"), "the memory snapshot stays");
+  assert.equal(event.systemPrompt.split("<pstack>").length, 2, `one section: ${event.systemPrompt}`);
+  const section = event.systemPromptOptions.sections[PSTACK_SECTION]!;
+  assert.ok(section.includes("<pstack-models>\nbug-fix: inherit-parent\n</pstack-models>") && section.endsWith(`<pstack-session-dir path="${slashes(defaultSessionDir(PACKAGE_ROOT, agentDir))}"/>`), section);
+  assert.ok(event.systemPrompt.endsWith(`<pstack>\n${section}\n</pstack>`), `the section follows the memory text: ${event.systemPrompt}`);
+  assert.ok(event.systemPrompt.indexOf("## Memory") < event.systemPrompt.indexOf("<pstack>"));
 });
 
 test("ask_question: the selected option flows back; a subagent and a session without a UI get text and open no dialog; a fork still asks", async (t) => {
