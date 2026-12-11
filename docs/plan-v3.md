@@ -28,7 +28,7 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 | 做什么 | 怎么做 |
 |---|---|
-| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（返回 `systemPrompt` = 整段替换）：一句「pstack skill 用的是 Cursor 名词，先读 `<pstack-adapter>`」+ `<pstack-root>`（`vendor/pstack`）+ `<pstack-models>`（`~/.pi/agent/pstack-models.md`，缺则静默）+ `<pstack-session-dir>`；built-ins 关着时再加一行「Agent 不可用」并带上 enable 脚本的绝对路径 |
+| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（返回 `systemPrompt` = 整段替换，所以平时不返回；排在前面的扩展已经替换过整段时，SDK 只发那段文本，bridge 把 `<pstack>` 追加其后并返回，pi-memory 接上自己的快照就是这样）：一句「pstack skill 用的是 Cursor 名词，先读 `<pstack-adapter>`」+ `<pstack-root>`（`vendor/pstack`）+ `<pstack-models>`（`~/.pi/agent/pstack-models.md`，缺则静默）+ `<pstack-session-dir>`；built-ins 关着时再加一行「Agent 不可用」并带上 enable 脚本的绝对路径 |
 | Profile 自写 | `~/.pi/agent/agents/` 下三个文件缺失即写，已有则不动（用户从落地那一刻起拥有它；更新默认值要手删） |
 | 通知 | built-ins 关且有 UI 时，每会话一次 `ctx.ui.notify` 告知开法 |
 | `ask_question` | 单选 `ctx.ui.select`；多选一次 `ctx.ui.input` 按编号解析（`parseMultiSelection`）；子代理（header `parentSession` 且有 `pi-web:subagent` 条目）回文本；无 UI 回文本让模型正文提问 |
@@ -45,8 +45,8 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 ## 5. 验收
 
-- `npm test`（12 个用例：agent dir 规则、profile 选了 bridge、多选解析、注入块、Profile 三态、handler、built-ins 开/关、ask_question 四种会话、todo_write、clampTier、describeModels、pstack_models）与 `npm run typecheck` 绿。
-- `npm run smoke`：以 `<仓库>/.tmp-agent` 为 agent dir，用 settings.json 的 `packages` 装本地包，SDK `DefaultResourceLoader` 加载——无 extension 错误、60 个 skill、bridge 注入渲染、三个 Profile 自写、三个工具在宿主 typebox 与 pi-ai 下可调、脚本合并写且幂等，共 23 项。
+- `npm test`（13 个用例：agent dir 规则、profile 选了 bridge、多选解析、注入块、Profile 三态、handler、pi-memory 先加载替换整段提示后 section 仍送达、built-ins 开/关、ask_question 四种会话、todo_write、clampTier、describeModels、pstack_models）与 `npm run typecheck` 绿。
+- `npm run smoke`：以 `<仓库>/.tmp-agent` 为 agent dir，用 settings.json 的 `packages` 装本地包，SDK `DefaultResourceLoader` 加载——无 extension 错误、60 个 skill、bridge 注入渲染、三个 Profile 自写、三个工具在宿主 typebox 与 pi-ai 下可调、脚本合并写且幂等、pi-memory 先替换整段提示后 section 仍发送，共 24 项。
 - 应用内冒烟：`docs/verify/smoke.md`。
 
 ## 6. 事实来源
