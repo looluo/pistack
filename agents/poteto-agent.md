@@ -1,9 +1,11 @@
 ---
 name: poteto-agent
 description: Delegate subagent for code-writing and helper tasks spawned during a `/poteto-mode` run. Use for delegates, not as the runner for `/poteto-mode` itself. Spawn a fresh `poteto-agent` for each new task, and resume one only in the strict cases that poteto-mode's Subagents section names. Reads the `poteto-mode` skill's `SKILL.md` in full before any work, including its inline Principles index. Substituting `generalPurpose` skips that read and drifts.
+pistack_profile_rev: 2
 run_in_background: true
-tools: read, bash, edit, write, grep, find, ls
-extensions: pstack-bridge
+tools: read, bash, edit, write, grep, find, ls, ext:*
+disallowed_tools: ext:pi-memory, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models
+load_extensions: true
 load_skills: true
 mcp: on
 prompt_mode: append

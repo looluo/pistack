@@ -24,20 +24,20 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 ## 3. 三块差异
 
-**Bridge**（每次 `before_agent_start`；子代理会话经 profile 的 `extensions: pstack-bridge` 加载 bridge 后同样触发，宿主默认不给子会话加载任何扩展）：
+**Bridge**（每次 `before_agent_start`；子代理会话经 profile 的 `load_extensions: true` 加载会话扩展与 bridge 后同样触发，同时通过 `disallowed_tools` 屏蔽 `pi-memory` 与主线程工具）：
 
 | 做什么 | 怎么做 |
 |---|---|
-| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（返回 `systemPrompt` = 整段替换，所以平时不返回；排在前面的扩展已经替换过整段时，SDK 只发那段文本，bridge 把 `<pstack>` 追加其后并返回，pi-memory 接上自己的快照就是这样）：一句「pstack skill 用的是 Cursor 名词，先读 `<pstack-adapter>`」+ `<pstack-root>`（`vendor/pstack`）+ `<pstack-models>`（`~/.pi/agent/pstack-models.md`，缺则静默）+ `<pstack-session-dir>`；built-ins 关着时再加一行「Agent 不可用」并带上 enable 脚本的绝对路径 |
-| Profile 自写 | `~/.pi/agent/agents/` 下三个文件缺失即写，已有则不动（用户从落地那一刻起拥有它；更新默认值要手删） |
-| 通知 | built-ins 关且有 UI 时，每会话一次 `ctx.ui.notify` 告知开法 |
+| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（排在前面的扩展替换整段提示时追加返回）：adapter 提示、核心 pstack skill 防遮蔽清单、`<pstack-root>`、清洗并校验过陈旧模型 ID 的 `<pstack-models>`、`<pstack-session-dir>`；主线程追加禁止 `bash sleep` 轮询与 built-ins 关提示，子代理内联 `worker.md` 与精简速查表 |
+| Profile 自写与自升级 | `~/.pi/agent/agents/` 下三个文件缺失即写；已有旧版 `pistack_profile_rev` 或 legacy v1（`extensions: pstack-bridge`）且未手钉 `model:` 时原子升级，用户自定义 `model:` 或非 pistack Profile 保持不动 |
+| 通知 | built-ins 关或 `pstack-models.md` 含陈旧模型且有 UI 时，主会话每类至多一次 `ctx.ui.notify` |
 | `ask_question` | 单选 `ctx.ui.select`；多选一次 `ctx.ui.input` 按编号解析（`parseMultiSelection`）；子代理（header `parentSession` 且有 `pi-web:subagent` 条目）回文本；无 UI 回文本让模型正文提问 |
-| `todo_write` | `pi.appendEntry("pstack:todo", items)` + `ctx.ui.setWidget("pstack-todo", lines)` |
-| `pstack_models` | 只读：`ctx.modelRegistry.getAvailable()` 每个模型给 `{ id, thinkingLevels, tiers }`，tiers 是每个预算下不低于目标档位的最高档（向下取，宿主会向上钳位，`pi --list-models` 看不到档位） |
+| `todo_write` | 主会话 `pi.appendEntry("pstack:todo", items)` + `ctx.ui.setWidget("pstack-todo", lines)`；子代理会话直接拦截并返回文本，不写条目不改 widget |
+| `pstack_models` | 只读：`ctx.modelRegistry.getAvailable()` 每个模型给 `{ id, thinkingLevels, tiers }`，仅在 `/skill:setup-pstack` 或 `<pstack-models>` 缺失/陈旧时调用 |
 
 **Adapter**（`docs/harness/pi-electron.md`）：Tools / Subagent fields / Models / setup-pstack / Paths / Cursor-only features。关键映射：`Task`→`Agent`；`generalPurpose` 与未指明类型→`pstack-worker`（ADR 0003）；`readonly: true`→`explore`；`environment: "cloud"`→`isolation: "worktree"`；slug→`<provider>/<model>:<level>`；sessions 路径与 slug 规则；Cursor-only 一律 `Skipped in pi-agent-electron: …`，TERMS 之外 skill 还会叫模型用的 Cursor 内置（`/loop`、`/deslop`、`control-ui`、`control-cli`、`create-skill`、Custom Mode、Plan Mode、`/add-plugin`）也各有去向；`cloud_base_branch` 让 worker 在自己的分支上 `reset --hard`，不建固定名字的分支。`setup-pstack` 的 Step 0 看系统提示里有没有「Agent 不可用」那行，有则 `ask_question` 后跑脚本；Detect 与 Budget 经 `pstack_models` 取 id 与向下钳位的 tiers。
 
-**Profile**：三个都带 `extensions: pstack-bridge`（子会话只加载 bridge）。`poteto-agent` 删 `model:`、`is_background`→`run_in_background: true`、加 `tools`/`load_skills: true`/`mcp: on`/`prompt_mode: append`，兜底链改为「父级路径 → `<pstack-root>/skills/poteto-mode/SKILL.md` → 搜 `~/.pi/agent/git/**`」，并明说目录不含这些 skill（59/60 带 `disable-model-invocation: true`，目录只广告 `setup-pstack`）；`comment-sicko` 加 `tools`/`load_skills`/`mcp: off`，正文原样；`pstack-worker` 是 pistack 自己的通用 worker。
+**Profile**：三个都带 `pistack_profile_rev: 2`、`load_extensions: true`、`tools: read, bash, edit, write, grep, find, ls, ext:*` 与 `disallowed_tools: ext:pi-memory, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models`（放开会话级扩展如 `pi-fff`/`pi-lsp`，同时屏蔽记忆与主线程工具）。`poteto-agent` 与 `pstack-worker` 均设 `run_in_background: true`；`comment-sicko` 设 `load_skills: false` 与 `mcp: off`。
 
 ## 4. 相对 v2 砍掉的
 

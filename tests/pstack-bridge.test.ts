@@ -188,12 +188,23 @@ test("parseMultiSelection reads option numbers, in any order and any separator, 
   assert.deepEqual(parseMultiSelection("", 5), { selected: [], rejected: [] });
 });
 
-test("the three shipped Profiles select the bridge, so a child session loads it (the host loads no extension in a child unless its Profile names one)", () => {
+test("the three shipped Profiles open session extensions, deny memory/bridge tools, carry pistack_profile_rev, and set expected background/skills flags", () => {
   for (const name of PROFILE_FILES) {
     const text = readFileSync(join(PACKAGE_ROOT, "agents", name), "utf8");
-    assert.match(text, /^extensions: pstack-bridge$/m, `${name} must name the bridge under extensions:`);
     assert.ok(text.startsWith("---\n"), `${name}: frontmatter at byte 0, or the host sees no Profile`);
+    assert.match(text, /^load_extensions: true$/m, `${name} must open session extensions`);
+    assert.doesNotMatch(text, /^extensions:/m, `${name} must not whitelist only pstack-bridge`);
+    assert.match(text, /^tools: .*\bext:\*/m, `${name} must include ext:* in tools so disallowed_tools applies`);
+    assert.match(text, /^disallowed_tools: .*ext:pi-memory/m, `${name} must block pi-memory tools`);
+    assert.match(text, /^disallowed_tools: .*ext:pstack-bridge\/ask_question/m, `${name} must block ask_question`);
+    assert.match(text, /^disallowed_tools: .*ext:pstack-bridge\/todo_write/m, `${name} must block todo_write`);
+    assert.match(text, /^disallowed_tools: .*ext:pstack-bridge\/pstack_models/m, `${name} must block pstack_models`);
+    assert.match(text, /^pistack_profile_rev: [2-9]\d*$/m, `${name} must carry pistack_profile_rev >= 2`);
   }
+  const workerText = readFileSync(join(PACKAGE_ROOT, "agents", "pstack-worker.md"), "utf8");
+  assert.match(workerText, /^run_in_background: true$/m, "pstack-worker defaults to background execution");
+  const sickoText = readFileSync(join(PACKAGE_ROOT, "agents", "comment-sicko.md"), "utf8");
+  assert.match(sickoText, /^load_skills: false$/m, "comment-sicko skips global skill catalog");
 });
 
 test("resolveAgentDir follows the host's rule: PI_CODING_AGENT_DIR with ~ expanded, else ~/.pi/agent", () => {
@@ -227,20 +238,54 @@ test("buildInjectionBlocks names the vendored pstack, the adapter and the sessio
   assert.ok(off.includes("Agent tool (subagents) is unavailable") && off.includes(`node "${slashes(join(packageRoot, ENABLE_BUILTINS_REL))}"`), off);
 });
 
-test("ensureProfiles writes a missing Profile, keeps an existing one as the user left it, and reports one the package does not ship", (t) => {
+test("ensureProfiles writes a missing Profile, auto-upgrades older pistack revisions, and keeps user-customized or current Profiles", (t) => {
   const dir = tempDir(t);
   const agentDir = join(dir, "agent");
   const sourcesDir = join(dir, "pkg", "agents");
   mkdirSync(sourcesDir, { recursive: true });
-  writeFileSync(join(sourcesDir, PROFILE_FILES[0]), "shipped\n");
-  writeFileSync(join(sourcesDir, PROFILE_FILES[1]), "shipped\n"); // PROFILE_FILES[2] is not shipped
+  const shippedV2 = "---\nname: poteto-agent\npistack_profile_rev: 2\nload_extensions: true\n---\nShipped v2\n";
+  const shippedSicko = "---\nname: comment-sicko\npistack_profile_rev: 2\nload_extensions: true\n---\nSicko v2\n";
+  writeFileSync(join(sourcesDir, PROFILE_FILES[0]), shippedV2);
+  writeFileSync(join(sourcesDir, PROFILE_FILES[1]), shippedSicko);
 
-  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: [PROFILE_FILES[0], PROFILE_FILES[1]], kept: [], missing: [PROFILE_FILES[2]] });
-  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), "shipped\n");
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
+    written: [PROFILE_FILES[0], PROFILE_FILES[1]],
+    upgraded: [],
+    kept: [],
+    missing: [PROFILE_FILES[2]],
+  });
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), shippedV2);
 
-  writeFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "mine now\n");
-  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), { written: [], kept: [PROFILE_FILES[0], PROFILE_FILES[1]], missing: [PROFILE_FILES[2]] });
-  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), "mine now\n", "a user's edit survives");
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
+    written: [],
+    upgraded: [],
+    kept: [PROFILE_FILES[0], PROFILE_FILES[1]],
+    missing: [PROFILE_FILES[2]],
+  });
+
+  const legacyV1SavedByUi = "---\ndisplay_name: poteto-agent\ncodemode: 'off'\nload_extensions: true\nextensions: pstack-bridge\nname: poteto-agent\n---\nOld body\n";
+  writeFileSync(join(agentDir, "agents", PROFILE_FILES[0]), legacyV1SavedByUi);
+  writeFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "---\nname: comment-sicko\npistack_profile_rev: 1\n---\nOld v1\n");
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
+    written: [],
+    upgraded: [PROFILE_FILES[0], PROFILE_FILES[1]],
+    kept: [],
+    missing: [PROFILE_FILES[2]],
+  });
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), shippedV2);
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "utf8"), shippedSicko);
+
+  const pinnedModel = "---\nname: poteto-agent\npistack_profile_rev: 1\nmodel: anthropic/claude-opus-5-5:high\n---\nCustom\n";
+  writeFileSync(join(agentDir, "agents", PROFILE_FILES[0]), pinnedModel);
+  writeFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "mine now\n");
+  assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
+    written: [],
+    upgraded: [],
+    kept: [PROFILE_FILES[0], PROFILE_FILES[1]],
+    missing: [PROFILE_FILES[2]],
+  });
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), pinnedModel);
+  assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "utf8"), "mine now\n");
 });
 
 test("before_agent_start: the package's three Profiles land in the agent dir and one <pstack> section carries the hint", async (t) => {
@@ -338,7 +383,7 @@ test("ask_question: the selected option flows back; a subagent and a session wit
   assert.equal(noUi.dialogs.length, 0);
 });
 
-test("todo_write records a pstack:todo entry and shows the list as the widget; an empty list clears both", async (t) => {
+test("todo_write records a pstack:todo entry and shows the list as the widget; an empty list clears both; a subagent is rejected without mutating entries or widget", async (t) => {
   useEnv(t, { PI_CODING_AGENT_DIR: tempDir(t) });
   const pi = fakePi();
   pstackBridge(pi as unknown as ExtensionAPI);
@@ -348,6 +393,12 @@ test("todo_write records a pstack:todo entry and shows the list as the widget; a
   await write.execute("c2", { items: [] }, undefined, undefined, seen.ctx);
   assert.deepEqual(pi.entries, [["pstack:todo", TODOLIST], ["pstack:todo", []]]);
   assert.deepEqual(seen.widgets, [["pstack-todo", ["[x] Frame", "[>] Fan out"]], ["pstack-todo", undefined]]);
+
+  const sub = fakeCtx({ parentSession: "parent.jsonl" });
+  const subResult = await write.execute("c3", { items: TODOLIST }, undefined, undefined, sub.ctx);
+  assert.match(textOf(subResult), /Subagents do not own the session todolist/);
+  assert.equal(pi.entries.length, 2, "subagent todo_write must not append session entries");
+  assert.deepEqual(sub.widgets, [], "subagent todo_write must not touch the UI widget");
 });
 
 test("clampTier takes the highest level the model has at or below the budget's, never off, never above the budget", () => {
@@ -396,4 +447,71 @@ test("pstack_models answers compact JSON from the host's registry, and says so w
   const none = await list.execute("c2", {}, undefined, undefined, { ...fakeCtx().ctx, modelRegistry: undefined } as unknown as ExtensionContext);
   assert.match(textOf(none), /pstack_models: this host exposes no model registry/);
   assert.equal(none.isError, true);
+});
+
+test("before_agent_start rewrites legacy generalPurpose comment, flags stale pstack-models.md entries once, and warns against skill shadowing and bash sleep polling", async (t) => {
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  mkdirSync(join(agentDir, "agents"), { recursive: true });
+  writeFileSync(join(agentDir, "agents", "settings.json"), JSON.stringify({ version: 1, builtInEnabled: true }));
+  writeFileSync(
+    join(agentDir, MODELS_FILE),
+    [
+      "# `inherit-parent` or `auto` as a value: the role runs on the parent chat model (omit Task `model` and spawn `generalPurpose`).",
+      "bug-fix: inherit-parent",
+      "arena runners: magpie/zhipu/glm-5.4:high, magpie/deepseek/deepseek-v4-pro:low",
+      "interrogate reviewers: magpie/zhipu/glm-5.4:medium",
+    ].join("\n"),
+  );
+  const models = [
+    fakeModel("magpie", "zhipu/glm-5.4", true, { low: "low", high: "high", max: "max", medium: null, minimal: null, off: null, xhigh: null }),
+  ];
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const seen = fakeCtx();
+  const ctx = { ...seen.ctx, modelRegistry: { getAvailable: () => models } } as unknown as ExtensionContext;
+
+  const event1 = hostEvent(PACKAGE_ROOT);
+  await pi.handler("before_agent_start")(event1, ctx);
+  const event2 = hostEvent(PACKAGE_ROOT);
+  await pi.handler("before_agent_start")(event2, ctx);
+
+  const section = event1.systemPromptOptions.sections[PSTACK_SECTION]!;
+  assert.ok(!section.includes("spawn `generalPurpose`"), "legacy Cursor comment must be rewritten");
+  assert.ok(section.includes("keep `poteto-agent`"), section);
+  assert.ok(section.includes("never poll with bash sleep"), section);
+  assert.ok(section.includes("always read <pstack-root>/skills/<name>/SKILL.md"), section);
+  assert.ok(section.includes("<pstack-models-warning>"), section);
+  assert.ok(section.includes("magpie/deepseek/deepseek-v4-pro:low"), section);
+  assert.ok(section.includes("magpie/zhipu/glm-5.4:medium"), section);
+  assert.equal(seen.notifications.length, 1, "stale models notification shown once per session");
+  assert.equal(seen.notifications[0]![1], "warning");
+});
+
+test("before_agent_start in a subagent inlines worker.md and cheatsheet and omits main-thread polling and built-in warnings", async (t) => {
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const sub = fakeCtx({ parentSession: "parent.jsonl" });
+  const event = hostEvent(PACKAGE_ROOT);
+
+  await pi.handler("before_agent_start")(event, sub.ctx);
+  const section = event.systemPromptOptions.sections[PSTACK_SECTION]!;
+
+  assert.ok(section.includes("<pstack-worker-rules>"), section);
+  assert.ok(section.includes("You are working for the operator."), section);
+  assert.ok(section.includes("<pstack-subagent-cheatsheet>"), section);
+  assert.ok(!section.includes("Agent tool (subagents) is unavailable"), "subagents never call Agent");
+  assert.ok(!section.includes("never poll with bash sleep"), "main-thread polling rule stays out of subagents");
+  assert.deepEqual(sub.notifications, [], "subagents emit no UI notifications");
+});
+
+test("adapter maps inherit-parent to poteto-agent, forbids bash sleep polling, and documents worktree and Windows python rules", () => {
+  const adapter = readFileSync(join(PACKAGE_ROOT, ADAPTER_REL), "utf8");
+  assert.doesNotMatch(adapter, /\| `auto` or `inherit-parent` \| Omit `model`, and spawn `pstack-worker`\. \|/);
+  assert.match(adapter, /\| `auto` or `inherit-parent` \| Omit `model`.*poteto-agent/);
+  assert.match(adapter, /wait_timeout.*240/);
+  assert.match(adapter, /sleep/i);
+  assert.match(adapter, /python3/);
 });

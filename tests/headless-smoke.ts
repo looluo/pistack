@@ -190,6 +190,7 @@ const asked = await call("ask_question", budget, {}, BUDGET_OPTIONS[1]);
 const inSubagent = await call("ask_question", budget, { parentSession: "parent.jsonl" }, BUDGET_OPTIONS[1]);
 const noUi = await call("ask_question", budget, { hasUI: false }, BUDGET_OPTIONS[1]);
 const wrote = await call("todo_write", { items: TODOLIST });
+const wroteInSubagent = await call("todo_write", { items: TODOLIST }, { parentSession: "parent.jsonl" });
 const listed = await call("pstack_models", {});
 const registered = [...(tools?.keys() ?? [])].sort();
 const parameterKeys = Object.fromEntries(
@@ -222,6 +223,21 @@ applyResult(await piMemoryLoadedFirst(afterMemory.event), afterMemory.event);
 const fixedByMemory: string = afterMemory.event.systemPrompt;
 if (handlers.length === 1) applyResult(await handlers[0]!(afterMemory.event, ctx), afterMemory.event);
 const chained: string = afterMemory.event.systemPrompt;
+
+const subagentEvent = agentEvent();
+const subagentCtx = {
+  hasUI: true,
+  mode: "tui",
+  cwd,
+  ui: { notify: () => {} },
+  sessionManager: {
+    getSessionDir: () => "",
+    getHeader: () => ({ type: "session", version: 3, id: "smoke-child", timestamp: "", cwd, parentSession: "parent.jsonl" }),
+    getEntries: () => [{ type: "custom", id: "smoke-entry", parentId: null, timestamp: "", customType: "pi-web:subagent", data: { version: 1, parentSessionId: "smoke-parent" } }],
+  },
+} as unknown as ExtensionContext;
+if (handlers.length === 1) await handlers[0]!(subagentEvent.event, subagentCtx);
+const subagentSection: string | undefined = subagentEvent.event.systemPromptOptions.sections["pstack"];
 
 // ---- Report ---------------------------------------------------------------------------------------------------------
 
@@ -257,6 +273,7 @@ const checks: [string, boolean][] = [
   ["ask_question: a subagent gets the fallback text and opens no dialog", inSubagent.text === "You are a subagent; do not ask a human. Decide, act, and report what you chose and why." && inSubagent.ui.length === 0],
   ["ask_question: without a UI, plain-text guidance and no dialog", noUi.text.startsWith("ask_question: this session has no dialog UI") && noUi.ui.length === 0],
   ["todo_write: a pstack:todo entry and the widget lines", JSON.stringify(entries) === JSON.stringify([["pstack:todo", TODOLIST]]) && wrote.ui[0] === 'setWidget(pstack-todo, ["[x] Frame","[>] Fan out"])'],
+  ["todo_write: a subagent is refused without appending entries or setting the widget", wroteInSubagent.text.includes("Subagents do not own the session todolist") && wroteInSubagent.ui.length === 0 && entries.length === 1],
   ["scripts/enable-builtins.mjs is in the package", shipped],
   [
     "enable-builtins.mjs: turned the built-ins on and kept version, disabledBuiltIns and maxConcurrent; a second run changed nothing",
@@ -275,6 +292,14 @@ const checks: [string, boolean][] = [
   [
     "after pi-memory replaced the whole prompt (it loads first): the <pstack> section is sent after its text, once",
     !fixedByMemory.includes("<pstack>") && chained.includes("## Memory") && chained.split("<pstack>").length === 2 && chained.trimEnd().endsWith("</pstack>"),
+  ],
+  [
+    "subagent before_agent_start inlines worker.md and cheatsheet without built-ins unavailable line",
+    subagentSection !== undefined &&
+      subagentSection.includes("<pstack-worker-rules>") &&
+      subagentSection.includes("You are working for the operator.") &&
+      subagentSection.includes("<pstack-subagent-cheatsheet>") &&
+      !subagentSection.includes("Agent tool (subagents) is unavailable"),
   ],
 ];
 
