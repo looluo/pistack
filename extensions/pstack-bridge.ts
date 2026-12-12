@@ -12,6 +12,8 @@
  *   2. Prompt — one `<pstack>` section: the adapter hint (pstack skills use Cursor names), the
  *      model file `setup-pstack` wrote, the session dir, the vendored pstack root, and, while the
  *      host's built-in subagents are off, the line saying `Agent` is unavailable.
+ *      It goes into `systemPromptOptions.sections`. When an extension loaded earlier has already
+ *      replaced the whole prompt, the handler returns that prompt with the section appended.
  *   3. Notify — tell the user how to turn the built-ins on, once per session, when there is a UI.
  *
  * Tools:
@@ -32,7 +34,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentToolResult, BeforeAgentStartEvent, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, BeforeAgentStartEvent, BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
@@ -149,12 +151,17 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
 
 /**
  * Put `blocks` into `event.systemPromptOptions.sections[PSTACK_SECTION]`, replacing that section's
- * previous content. Returns nothing — a handler that returns `systemPrompt` replaces the whole prompt.
+ * previous content. Returns nothing while the prompt is still built from its sections. Once an
+ * earlier handler has replaced the whole prompt, the SDK sends that text and none of the sections,
+ * so the result then carries it with the section appended, for the handler to return.
  */
-export function applyBeforeAgentStart(event: Pick<BeforeAgentStartEvent, "systemPromptOptions">, blocks: readonly string[]): void {
-  if (blocks.length === 0) return;
+export function applyBeforeAgentStart(event: Pick<BeforeAgentStartEvent, "systemPromptOptions">, blocks: readonly string[]): BeforeAgentStartEventResult | undefined {
+  if (blocks.length === 0) return undefined;
   const options: NormalizedBuildSystemPromptOptions = event.systemPromptOptions;
-  options.sections[PSTACK_SECTION] = blocks.join("\n");
+  const content = blocks.join("\n");
+  options.sections[PSTACK_SECTION] = content;
+  if (options.forceSystemPrompt === undefined) return undefined;
+  return { systemPrompt: `${options.forceSystemPrompt}\n\n<${PSTACK_SECTION}>\n${content}\n</${PSTACK_SECTION}>` };
 }
 
 /** `true` only when `<agentDir>/agents/settings.json` says `"builtInEnabled": true`; missing or unparsable means off. */
@@ -665,8 +672,9 @@ export default function pstackBridge(pi: ExtensionAPI): void {
     const builtInEnabled = readBuiltInEnabled(agentDir);
     // `""` when the session is not persisted: fall back to the cwd's default directory.
     const sessionDir = ctx.sessionManager.getSessionDir() || defaultSessionDir(ctx.cwd, agentDir);
-    applyBeforeAgentStart(event, buildInjectionBlocks({ agentDir, packageRoot, sessionDir, builtInEnabled }));
+    const prompt = applyBeforeAgentStart(event, buildInjectionBlocks({ agentDir, packageRoot, sessionDir, builtInEnabled }));
     if (!warnedBuiltIns) warnedBuiltIns = notifyIfDisabled(ctx, builtInEnabled, packageRoot);
+    return prompt;
   });
 
   pi.registerTool(askQuestionTool);

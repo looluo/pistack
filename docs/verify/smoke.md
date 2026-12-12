@@ -19,6 +19,7 @@
 
 - [ ] 新开会话：没有「Agent tool is off」警告。
 - [ ] `/skill:poteto-mode <一个小任务>`：编辑器上方出现 todolist widget（`[x]`/`[>]`/`[ ]` 行），随阶段更新；派出 `subagent_type: "poteto-agent"`，子代理回传报告，主线程汇报。
+- [ ] 这一次开头的工具调用里没有对 `~/.cursor/rules/pstack-models.mdc` 的 `read`：模型先读 adapter，角色行取自系统提示里的 `<pstack-models>`。装了会整段替换系统提示的扩展（pi-memory 就是）时也必须成立。
 - [ ] 子代理会话里若调用 `ask_question`，得到的是文本「You are a subagent; do not ask a human…」，没有弹窗。
 - [ ] 子代理的系统提示里也有 `<pstack>` 节：在派给 `poteto-agent` 的 brief 里加一句「报告开头复述你系统提示里 `<pstack-root>` 的路径」，回报里应是安装目录下的 `vendor/pstack`（无头冒烟验不了这一点，只能在这里看）。
 - [ ] `/skill:arena <一个 brief>`：N 个候选在**同一轮**并发派出（unstated `subagent_type` → 应写成 `pstack-worker`），judge 用 `explore` 或 `pstack-worker`；汇合后给出采纳结果。

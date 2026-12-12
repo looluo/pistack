@@ -103,6 +103,17 @@ function agentEvent() {
   return { event, before: event.systemPrompt };
 }
 
+/** pi-memory's `before_agent_start` handler as it runs when its package is listed before pistack's: the prompt it sees, then its snapshot. */
+async function piMemoryLoadedFirst(event: Pick<BeforeAgentStartEvent, "systemPrompt">): Promise<{ systemPrompt: string }> {
+  return { systemPrompt: `${event.systemPrompt}\n\n## Memory\n(snapshot)` };
+}
+
+/** The SDK's rule for a handler's result: a returned `systemPrompt` replaces the whole prompt for the run. */
+function applyResult(result: unknown, event: Pick<BeforeAgentStartEvent, "systemPromptOptions">): void {
+  const systemPrompt = (result as { systemPrompt?: string } | undefined)?.systemPrompt;
+  if (systemPrompt !== undefined) event.systemPromptOptions.forceSystemPrompt = systemPrompt;
+}
+
 const first = agentEvent();
 const returned = handlers.length === 1 ? await handlers[0]!(first.event, ctx) : undefined;
 const section: string | undefined = first.event.systemPromptOptions.sections["pstack"];
@@ -206,6 +217,12 @@ if (handlers.length === 1) await handlers[0]!(second.event, ctx);
 const sectionOn: string | undefined = second.event.systemPromptOptions.sections["pstack"];
 const warnedWhileOn = notifications.length;
 
+const afterMemory = agentEvent();
+applyResult(await piMemoryLoadedFirst(afterMemory.event), afterMemory.event);
+const fixedByMemory: string = afterMemory.event.systemPrompt;
+if (handlers.length === 1) applyResult(await handlers[0]!(afterMemory.event, ctx), afterMemory.event);
+const chained: string = afterMemory.event.systemPrompt;
+
 // ---- Report ---------------------------------------------------------------------------------------------------------
 
 const parseSettings = (text: string) => JSON.parse(text) as { builtInEnabled?: unknown; version?: unknown; disabledBuiltIns?: unknown; maxConcurrent?: unknown };
@@ -255,6 +272,10 @@ const checks: [string, boolean][] = [
       run2.err === "",
   ],
   ["built-ins on: the handler injects neither the line nor the warning", sectionOn !== undefined && !sectionOn.includes("unavailable") && warnedWhileOn === 0],
+  [
+    "after pi-memory replaced the whole prompt (it loads first): the <pstack> section is sent after its text, once",
+    !fixedByMemory.includes("<pstack>") && chained.includes("## Memory") && chained.split("<pstack>").length === 2 && chained.trimEnd().endsWith("</pstack>"),
+  ],
 ];
 
 console.log(
@@ -267,6 +288,8 @@ console.log(
       warnings,
       skillDiagnostics,
       section,
+      fixedByMemory,
+      chained,
       warnedWhileOff,
       tools: { registered, runs: { asked, inSubagent, noUi, wrote, listed }, entries },
       script: { shipped, run1, run2, settingsMerged },
