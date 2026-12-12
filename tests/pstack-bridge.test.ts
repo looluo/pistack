@@ -246,7 +246,7 @@ test("ensureProfiles writes a missing Profile, auto-upgrades older pistack revis
   const shippedV2 = "---\nname: poteto-agent\npistack_profile_rev: 2\nload_extensions: true\n---\nShipped v2\n";
   const shippedSicko = "---\nname: comment-sicko\npistack_profile_rev: 2\nload_extensions: true\n---\nSicko v2\n";
   writeFileSync(join(sourcesDir, PROFILE_FILES[0]), shippedV2);
-  writeFileSync(join(sourcesDir, PROFILE_FILES[1]), shippedSicko); // PROFILE_FILES[2] is not shipped
+  writeFileSync(join(sourcesDir, PROFILE_FILES[1]), shippedSicko);
 
   assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
     written: [PROFILE_FILES[0], PROFILE_FILES[1]],
@@ -256,7 +256,6 @@ test("ensureProfiles writes a missing Profile, auto-upgrades older pistack revis
   });
   assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), shippedV2);
 
-  // Second run at same revision is idempotent.
   assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
     written: [],
     upgraded: [],
@@ -264,10 +263,8 @@ test("ensureProfiles writes a missing Profile, auto-upgrades older pistack revis
     missing: [PROFILE_FILES[2]],
   });
 
-  // Legacy v1 Profile (even after Pi UI re-saved it with extra keys) auto-upgrades to v2.
   const legacyV1SavedByUi = "---\ndisplay_name: poteto-agent\ncodemode: 'off'\nload_extensions: true\nextensions: pstack-bridge\nname: poteto-agent\n---\nOld body\n";
   writeFileSync(join(agentDir, "agents", PROFILE_FILES[0]), legacyV1SavedByUi);
-  // Explicit older rev 1 also auto-upgrades.
   writeFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "---\nname: comment-sicko\npistack_profile_rev: 1\n---\nOld v1\n");
   assert.deepEqual(ensureProfiles({ agentDir, sourcesDir }), {
     written: [],
@@ -278,7 +275,6 @@ test("ensureProfiles writes a missing Profile, auto-upgrades older pistack revis
   assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[0]), "utf8"), shippedV2);
   assert.equal(readFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "utf8"), shippedSicko);
 
-  // User pinned a custom model or wrote an unrelated custom Profile: never overwritten.
   const pinnedModel = "---\nname: poteto-agent\npistack_profile_rev: 1\nmodel: anthropic/claude-opus-5-5:high\n---\nCustom\n";
   writeFileSync(join(agentDir, "agents", PROFILE_FILES[0]), pinnedModel);
   writeFileSync(join(agentDir, "agents", PROFILE_FILES[1]), "mine now\n");

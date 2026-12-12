@@ -299,7 +299,7 @@ const checks: [string, boolean][] = [
       subagentSection.includes("<pstack-worker-rules>") &&
       subagentSection.includes("You are working for the operator.") &&
       subagentSection.includes("<pstack-subagent-cheatsheet>") &&
-      !subagentSection.includes("unavailable"),
+      !subagentSection.includes("Agent tool (subagents) is unavailable"),
   ],
 ];
 

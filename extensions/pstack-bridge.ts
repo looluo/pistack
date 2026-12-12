@@ -1,36 +1,8 @@
 /**
- * pstack-bridge — the Bridge: the one Pi extension that closes the gaps between the host
- * (pi-agent-electron) and the vendored pstack skills. The package manifest loads it from the
- * pistack root; it has no siblings. Public SDK API only: the SDK is imported for types, and the
- * one runtime import is the host-provided `typebox` (declared a `"*"` peer of the package).
- *
- * Every agent run (`before_agent_start`, each turn; the host rebuilds `systemPromptOptions` from its
- * base, so nothing accumulates). Subagent sessions too, because each shipped Profile names this
- * extension under `extensions:`; the host loads no extension in a child otherwise:
- *   1. Profiles — copy the three the package ships into `<agentDir>/agents/` when missing.
- *      An existing file is the user's: never touched.
- *   2. Prompt — one `<pstack>` section: the adapter hint (pstack skills use Cursor names), the
- *      model file `setup-pstack` wrote, the session dir, the vendored pstack root, and, while the
- *      host's built-in subagents are off, the line saying `Agent` is unavailable.
- *      It goes into `systemPromptOptions.sections`. When an extension loaded earlier has already
- *      replaced the whole prompt, the handler returns that prompt with the section appended.
- *   3. Notify — tell the user how to turn the built-ins on, once per session, when there is a UI.
- *
- * Tools:
- *   ask_question  Cursor's AskQuestion: one dialog per question (`ctx.ui.select`; several
- *                 choices through one `ctx.ui.input` answered by option numbers); text instead
- *                 inside a subagent or in a session without a UI.
- *   todo_write    the todolist, replaced whole on every call: a `pstack:todo` session entry and
- *                 the `pstack-todo` widget above the editor.
- *   pstack_models  read-only: the models the host can give a subagent, each with its thinking
- *                 levels and the level pstack would use under each budget. `setup-pstack`
- *                 detects with it: `pi --list-models` says only whether a model reasons, and the
- *                 host clamps a missing level upward, which would spend above the budget.
- *
- * Turning the built-ins on is a shell step, `scripts/enable-builtins.mjs` at the package root:
- * it merge-writes `"builtInEnabled": true` into `<agentDir>/agents/settings.json`.
+ * pstack-bridge — the single Pi extension bridging pi-agent-electron and vendored pstack skills.
+ * Public SDK API only; runtime imports are host-provided peers (`typebox`, `@earendil-works/pi-ai`).
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +19,8 @@ export const PSTACK_SECTION = "pstack";
 export const PSTACK_REL = "vendor/pstack";
 /** The adapter, under the package root. */
 export const ADAPTER_REL = "docs/harness/pi-electron.md";
+export const WORKER_REL = "vendor/pstack/skills/poteto-mode/worker.md";
+export const PROFILE_REV_KEY = "pistack_profile_rev";
 /** The script that turns the built-ins on, under the package root. */
 export const ENABLE_BUILTINS_REL = "scripts/enable-builtins.mjs";
 /** File `setup-pstack` writes (`<agentDir>/pstack-models.md`): the adapter's counterpart of `pstack-models.mdc`. */
@@ -55,6 +29,28 @@ export const MODELS_FILE = "pstack-models.md";
 export const SUBAGENT_SETTINGS_REL = "agents/settings.json";
 /** The three Profiles the package ships in `<packageRoot>/agents/`. */
 export const PROFILE_FILES = ["poteto-agent.md", "comment-sicko.md", "pstack-worker.md"] as const;
+export const PSTACK_CORE_SKILLS = [
+  "tdd",
+  "architect",
+  "no-comments",
+  "no-prose",
+  "unslop",
+  "technical-writing",
+  "interrogate",
+  "arena",
+  "swarm",
+  "why",
+  "how",
+  "teach",
+  "recall",
+  "reflect",
+  "reframe",
+  "sharpen",
+  "blast-radius",
+  "figure-it-out",
+  "show-me-your-work",
+  "typescript-best-practices",
+] as const;
 
 /** The package root from the entry module's URL: the entry is `<packageRoot>/extensions/pstack-bridge.ts`. */
 export function packageRootFromModuleUrl(url: string): string {
@@ -108,6 +104,59 @@ export interface InjectionInput {
   sessionDir: string;
   /** Whether the host's `Agent` tool is on (`<agentDir>/agents/settings.json`). */
   builtInEnabled: boolean;
+  isSubagent?: boolean;
+  availableModels?: readonly Model<Api>[];
+}
+
+export interface StaleModelEntry {
+  role: string;
+  entry: string;
+  reason: "missing-model" | "unsupported-level";
+}
+
+const LEGACY_INHERIT_COMMENT_RE = /\(omit Task `?model`? and spawn `?generalPurpose`?\)/g;
+const UPDATED_INHERIT_COMMENT = "(omit Agent `model`; keep `poteto-agent` for poteto-mode delegates)";
+
+export function rewriteLegacyInheritComment(content: string): string {
+  return content.replace(LEGACY_INHERIT_COMMENT_RE, UPDATED_INHERIT_COMMENT);
+}
+
+export function findStaleModelEntries(modelsContent: string, available: readonly Model<Api>[]): StaleModelEntry[] {
+  const levelsById = new Map<string, string[]>();
+  for (const model of available) {
+    levelsById.set(`${model.provider}/${model.id}`, getSupportedThinkingLevels(model));
+  }
+  const stale: StaleModelEntry[] = [];
+  for (const rawLine of modelsContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const role = line.slice(0, colon).trim();
+    const value = line.slice(colon + 1).trim();
+    if (!value) continue;
+    for (const part of value.split(",")) {
+      const entry = part.trim();
+      if (!entry || entry === "inherit-parent" || entry === "auto") continue;
+      if (levelsById.has(entry)) continue;
+      const lastColon = entry.lastIndexOf(":");
+      if (lastColon > 0) {
+        const modelKey = entry.slice(0, lastColon);
+        const level = entry.slice(lastColon + 1);
+        const supported = levelsById.get(modelKey);
+        if (supported !== undefined) {
+          if (!supported.includes(level)) stale.push({ role, entry, reason: "unsupported-level" });
+          continue;
+        }
+      }
+      stale.push({ role, entry, reason: "missing-model" });
+    }
+  }
+  return stale;
+}
+
+function formatStaleModelsSummary(stale: readonly StaleModelEntry[]): string {
+  return stale.map((item) => `${item.entry} (${item.reason})`).join(", ");
 }
 
 /** What the prompt says while the `Agent` tool is missing, so no skill waits for a delegate that cannot run. */
@@ -129,23 +178,50 @@ export function disabledWarning(packageRoot: string): string {
   );
 }
 
-/**
- * The blocks, in prompt order: the adapter hint with the pstack root, the model file (omitted
- * silently when missing), the session dir, and the unavailable line while the built-ins are off.
- */
+function readModelsFile(agentDir: string): string | undefined {
+  const models = join(agentDir, MODELS_FILE);
+  if (!existsSync(models)) return undefined;
+  const content = readFileSync(models, "utf8").trim();
+  return content ? rewriteLegacyInheritComment(content) : undefined;
+}
+
 export function buildInjectionBlocks(input: InjectionInput): string[] {
   const blocks: string[] = [
     "pstack is installed as a Pi package, and its skills are written for Cursor: `Task`, `AskQuestion`, subagent fields, model slugs and paths. " +
       `Before you follow a skill under ${tag("pstack-root", join(input.packageRoot, PSTACK_REL))}, read ${tag("pstack-adapter", join(input.packageRoot, ADAPTER_REL))} ` +
       'once per session and map each Cursor name with its tables; where a skill says "the Claude Code adapter", it means that file.',
+    `For pstack skills (${PSTACK_CORE_SKILLS.join(", ")}, and the 24 principle-* skills), always read <pstack-root>/skills/<name>/SKILL.md rather than ~/.pi/agent/skills/ or ~/.agents/skills/ (except project-local verify-* skills).`,
   ];
-  const models = join(input.agentDir, MODELS_FILE);
-  if (existsSync(models)) {
-    const content = readFileSync(models, "utf8").trim();
-    if (content) blocks.push(`<pstack-models>\n${content}\n</pstack-models>`);
+  if (input.isSubagent) {
+    const workerPath = join(input.packageRoot, WORKER_REL);
+    if (existsSync(workerPath)) {
+      const workerContent = readFileSync(workerPath, "utf8").trim();
+      if (workerContent) blocks.push(`<pstack-worker-rules>\n${workerContent}\n</pstack-worker-rules>`);
+    }
+    blocks.push(
+      "<pstack-subagent-cheatsheet>\n" +
+        "- worker.md is already inlined above; skip reading worker.md and read <pstack-adapter> only if you need a specific mapping table.\n" +
+        "- Agent, ask_question, todo_write, and pstack_models are unavailable or forbidden in subagents; decide autonomously and report your choices.\n" +
+        "- On native Windows Git Bash, run `python` instead of `python3`.\n" +
+        "</pstack-subagent-cheatsheet>",
+    );
+  } else {
+    blocks.push(
+      "After Agent(run_in_background: true), yield your turn for pi-web:subagent-notification or call get_subagent_result({ agent_id, wait: true, wait_timeout: 240 }); never poll with bash sleep loops.",
+    );
+  }
+  const modelsContent = readModelsFile(input.agentDir);
+  if (modelsContent) {
+    blocks.push(`<pstack-models>\n${modelsContent}\n</pstack-models>`);
+    if (!input.isSubagent && input.availableModels && input.availableModels.length > 0) {
+      const stale = findStaleModelEntries(modelsContent, input.availableModels);
+      if (stale.length > 0) {
+        blocks.push(`<pstack-models-warning>Stale entries in ${MODELS_FILE}: ${formatStaleModelsSummary(stale)}. Run /skill:setup-pstack to refresh.</pstack-models-warning>`);
+      }
+    }
   }
   blocks.push(tag("pstack-session-dir", input.sessionDir));
-  if (!input.builtInEnabled) blocks.push(disabledPromptLine(input.packageRoot, input.agentDir));
+  if (!input.isSubagent && !input.builtInEnabled) blocks.push(disabledPromptLine(input.packageRoot, input.agentDir));
   return blocks;
 }
 
@@ -193,36 +269,88 @@ export interface EnsureProfilesOptions {
 }
 
 export interface EnsureProfilesResult {
-  /** Missing a moment ago: copied in. */
   written: string[];
-  /** Already there: left alone, user edits included. */
+  upgraded: string[];
   kept: string[];
-  /** Not shipped by this package: neither written nor kept. */
   missing: string[];
 }
 
-/**
- * Copy each shipped Profile into `<agentDir>/agents/` unless it is already there. The host has no
- * API to register Profiles and re-reads that folder at every `Agent` call, so this is how pstack's
- * three get in. A file that exists is never overwritten: it is the user's from the moment it lands,
- * so a new default from a package update needs the old file deleted first.
- */
+const LEGACY_V1_EXTENSIONS = "pstack-bridge";
+
+function splitProfile(text: string): { frontmatter: Record<string, string>; body: string } | undefined {
+  const normalized = text.replace(/^\uFEFF/, "");
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(normalized);
+  if (!match) return undefined;
+  const frontmatter: Record<string, string> = {};
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim();
+    const value = line.slice(colon + 1).trim().replace(/^(['"])(.*)\1$/, "$2");
+    if (key) frontmatter[key] = value;
+  }
+  return { frontmatter, body: normalized.slice(match[0].length).trim() };
+}
+
+export function parseProfileRev(text: string): number | undefined {
+  const raw = splitProfile(text)?.frontmatter[PROFILE_REV_KEY];
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  return Number(raw);
+}
+
+function isLegacyShippedProfile(
+  target: { frontmatter: Record<string, string>; body: string },
+  source: { frontmatter: Record<string, string>; body: string } | undefined,
+): boolean {
+  return target.frontmatter.extensions === LEGACY_V1_EXTENSIONS || (source !== undefined && target.body === source.body);
+}
+
+export function shouldUpgradeProfile(sourceText: string, targetText: string): boolean {
+  const sourceRev = parseProfileRev(sourceText);
+  if (sourceRev === undefined) return false;
+  const target = splitProfile(targetText);
+  if (!target || target.frontmatter.model) return false;
+  const targetRev = parseProfileRev(targetText);
+  if (targetRev !== undefined) return targetRev < sourceRev;
+  return isLegacyShippedProfile(target, splitProfile(sourceText));
+}
+
+function writeFileAtomic(target: string, content: string): void {
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmp, content, "utf8");
+    renameSync(tmp, target);
+  } catch (err) {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+}
+
 export function ensureProfiles(opts: EnsureProfilesOptions): EnsureProfilesResult {
   const agentsDir = join(opts.agentDir, "agents");
-  const result: EnsureProfilesResult = { written: [], kept: [], missing: [] };
+  const result: EnsureProfilesResult = { written: [], upgraded: [], kept: [], missing: [] };
   for (const name of PROFILE_FILES) {
     const source = join(opts.sourcesDir, name);
     if (!existsSync(source)) {
       result.missing.push(name);
       continue;
     }
+    const sourceText = readFileSync(source, "utf8");
     const target = join(agentsDir, name);
     if (existsSync(target)) {
-      result.kept.push(name);
+      const targetText = readFileSync(target, "utf8");
+      if (shouldUpgradeProfile(sourceText, targetText)) {
+        writeFileAtomic(target, sourceText);
+        result.upgraded.push(name);
+      } else {
+        result.kept.push(name);
+      }
       continue;
     }
     mkdirSync(agentsDir, { recursive: true });
-    copyFileSync(source, target);
+    writeFileAtomic(target, sourceText);
     result.written.push(name);
   }
   return result;
@@ -404,8 +532,10 @@ export const SUBAGENT_MARKER = "pi-web:subagent";
  * subagent's when its header names a parent *and* that marker is among its entries.
  */
 export function isSubagentSession(session: Pick<ExtensionContext, "sessionManager">): boolean {
-  if (!session.sessionManager.getHeader()?.parentSession) return false;
-  return session.sessionManager.getEntries().some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_MARKER);
+  const manager = session.sessionManager as Partial<ExtensionContext["sessionManager"]> | undefined;
+  if (!manager?.getHeader?.()?.parentSession) return false;
+  const entries = manager.getEntries?.();
+  return Array.isArray(entries) && entries.some((entry) => entry.type === "custom" && entry.customType === SUBAGENT_MARKER);
 }
 
 const NO_UI_GUIDANCE =
@@ -578,11 +708,11 @@ const pstackModelsTool: ToolDefinition<typeof PstackModelsParams, PstackModelsDe
     "List the models this session can give a subagent, with the thinking levels each one supports and the level pstack " +
     "would use for it under each budget (large, medium, small). Read-only, no arguments. Returns compact JSON: " +
     '{ budgetTiers, models: [{ id: "provider/modelId", thinkingLevels, tiers: { large, medium, small } }] }. ' +
-    "Only models whose provider has working credentials appear. Use it for setup-pstack's Detect step and whenever a " +
-    "pstack skill needs a model id with a thinking level; `pi --list-models` does not say which levels a model has.",
-  promptSnippet: "List the models available for subagents with their thinking levels (pstack's setup-pstack uses it).",
+    "Only models whose provider has working credentials appear. Use it only during /skill:setup-pstack or when " +
+    "<pstack-models> in the system prompt is missing or reports stale model ids; in normal runs read <pstack-models> directly.",
+  promptSnippet: "List the models available for subagents with their thinking levels (for /skill:setup-pstack or stale model errors).",
   promptGuidelines: [
-    "When a pstack skill asks for the available models or their thinking levels (setup-pstack step 1), call pstack_models; never shell out to `pi --list-models`.",
+    "Call pstack_models only during /skill:setup-pstack or when <pstack-models> is missing or reports stale entries; never call it in normal runs when <pstack-models> is already in the system prompt, and never shell out to `pi --list-models`.",
     "Write a model into a pstack role line as `<id>:<level>`, taking the level from that model's `tiers` for the chosen budget, so it never exceeds the budget or the model.",
   ],
   parameters: PstackModelsParams,
@@ -607,6 +737,7 @@ const pstackModelsTool: ToolDefinition<typeof PstackModelsParams, PstackModelsDe
 
 export const TODO_ENTRY_TYPE = "pstack:todo";
 export const TODO_WIDGET_KEY = "pstack-todo";
+export const TODO_SUBAGENT_FALLBACK = "Subagents do not own the session todolist; proceed directly with your task.";
 
 const TodoItemSchema = Type.Object({
   content: Type.String({ description: "One step, in a few words." }),
@@ -650,9 +781,11 @@ export function todoWriteTool(pi: Pick<ExtensionAPI, "appendEntry">): ToolDefini
     executionMode: "sequential", // each call replaces the list
 
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      if (isSubagentSession(ctx)) {
+        return { content: [{ type: "text", text: TODO_SUBAGENT_FALLBACK }], details: { items: [] } };
+      }
       const items = params.items;
       pi.appendEntry(TODO_ENTRY_TYPE, items);
-      // `undefined` clears the widget: an empty list must not leave the last one on screen.
       if (ctx.hasUI) ctx.ui.setWidget(TODO_WIDGET_KEY, items.length > 0 ? todoLines(items) : undefined);
       return { content: [{ type: "text", text: confirmation(items) }], details: { items } };
     },
@@ -661,19 +794,48 @@ export function todoWriteTool(pi: Pick<ExtensionAPI, "appendEntry">): ToolDefini
 
 // ---- The entry ---------------------------------------------------------------------------------------------------
 
+function safeAvailableModels(ctx: Pick<ExtensionContext, "modelRegistry">): readonly Model<Api>[] | undefined {
+  const registry = ctx.modelRegistry;
+  if (typeof registry?.getAvailable !== "function") return undefined;
+  try {
+    const available = registry.getAvailable();
+    return Array.isArray(available) ? (available as Model<Api>[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default function pstackBridge(pi: ExtensionAPI): void {
   const packageRoot = packageRootFromModuleUrl(import.meta.url);
   const sourcesDir = join(packageRoot, "agents");
   let warnedBuiltIns = false;
+  let warnedStaleModels = false;
 
   pi.on("before_agent_start", (event, ctx) => {
     const agentDir = resolveAgentDir();
-    ensureProfiles({ agentDir, sourcesDir });
+    const isSubagent = isSubagentSession(ctx);
+    if (!isSubagent) ensureProfiles({ agentDir, sourcesDir });
     const builtInEnabled = readBuiltInEnabled(agentDir);
-    // `""` when the session is not persisted: fall back to the cwd's default directory.
     const sessionDir = ctx.sessionManager.getSessionDir() || defaultSessionDir(ctx.cwd, agentDir);
-    const prompt = applyBeforeAgentStart(event, buildInjectionBlocks({ agentDir, packageRoot, sessionDir, builtInEnabled }));
-    if (!warnedBuiltIns) warnedBuiltIns = notifyIfDisabled(ctx, builtInEnabled, packageRoot);
+    const availableModels = isSubagent ? undefined : safeAvailableModels(ctx);
+    const prompt = applyBeforeAgentStart(
+      event,
+      buildInjectionBlocks({ agentDir, packageRoot, sessionDir, builtInEnabled, isSubagent, availableModels }),
+    );
+    if (!isSubagent) {
+      if (!warnedBuiltIns) warnedBuiltIns = notifyIfDisabled(ctx, builtInEnabled, packageRoot);
+      if (!warnedStaleModels && availableModels && availableModels.length > 0 && ctx.hasUI) {
+        const modelsContent = readModelsFile(agentDir);
+        const stale = modelsContent ? findStaleModelEntries(modelsContent, availableModels) : [];
+        if (stale.length > 0) {
+          ctx.ui.notify(
+            `pistack: ${MODELS_FILE} has stale entries (${formatStaleModelsSummary(stale)}). Run /skill:setup-pstack to refresh.`,
+            "warning",
+          );
+          warnedStaleModels = true;
+        }
+      }
+    }
     return prompt;
   });
 

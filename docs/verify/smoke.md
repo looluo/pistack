@@ -38,4 +38,4 @@
 ## 6. 收尾
 
 - [ ] `pi remove git:github.com/looluo/pistack`（或从 settings.json 删掉那一行）：skill 消失；`~/.pi/agent/agents/` 的三个 profile 留着（README 已知边界），要清就手删。
-- [ ] 再装一次：三个 profile 已存在，不被覆盖（用户改过的内容仍在）。
+- [ ] 再装一次：带用户自定义 `model:` 的 Profile 保留原样；旧版 `pistack_profile_rev` 或 legacy v1（`extensions: pstack-bridge`）在下次会话启动时自动原子升级到最新模板。
