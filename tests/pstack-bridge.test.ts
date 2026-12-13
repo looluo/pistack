@@ -18,16 +18,20 @@ import pstackBridge, {
   ADAPTER_REL,
   BUDGET_TIERS,
   ENABLE_BUILTINS_REL,
+  MAX_WAIT_TIMEOUT_SECONDS,
   MODELS_FILE,
   PROFILE_FILES,
   PSTACK_REL,
   PSTACK_SECTION,
   SUBAGENT_FALLBACK,
   buildInjectionBlocks,
+  clampSubagentWaitTimeout,
   clampTier,
   defaultSessionDir,
   describeModels,
   ensureProfiles,
+  findSameVendorChannelEntries,
+  inferModelVendor,
   parseMultiSelection,
   readBuiltInEnabled,
   resolveAgentDir,
@@ -415,7 +419,7 @@ function fakeModel(provider: string, id: string, reasoning: boolean, thinkingLev
   return { provider, id, reasoning, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) } as unknown as Model<Api>;
 }
 
-test("describeModels lists each provider/modelId once, sorted, with the host's own levels and a tier per budget", () => {
+test("describeModels lists each provider/modelId once, sorted, with vendor, the host's own levels, and a tier per budget", () => {
   const models = [
     fakeModel("zhipu", "glm-5", true, { xhigh: "max" }),
     fakeModel("anthropic", "claude-opus-5-5", true),
@@ -423,9 +427,9 @@ test("describeModels lists each provider/modelId once, sorted, with the host's o
     fakeModel("openai", "gpt-5-mini", false),
   ];
   assert.deepEqual(describeModels(models), [
-    { id: "anthropic/claude-opus-5-5", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
-    { id: "openai/gpt-5-mini", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
-    { id: "zhipu/glm-5", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
+    { id: "anthropic/claude-opus-5-5", vendor: "anthropic", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
+    { id: "openai/gpt-5-mini", vendor: "openai", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
+    { id: "zhipu/glm-5", vendor: "zhipu", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
   ]);
 });
 
@@ -440,8 +444,8 @@ test("pstack_models answers compact JSON from the host's registry, and says so w
   assert.deepEqual(JSON.parse(textOf(listed)), {
     budgetTiers: BUDGET_TIERS,
     models: [
-      { id: "deepseek/deepseek-v4-pro", thinkingLevels: ["off", "high", "max"], tiers: { large: "high", medium: "high", small: null } },
-      { id: "zhipu/glm-5.4", thinkingLevels: ["low", "high", "max"], tiers: { large: "high", medium: "high", small: "low" } },
+      { id: "deepseek/deepseek-v4-pro", vendor: "deepseek", thinkingLevels: ["off", "high", "max"], tiers: { large: "high", medium: "high", small: null } },
+      { id: "zhipu/glm-5.4", vendor: "zhipu", thinkingLevels: ["low", "high", "max"], tiers: { large: "high", medium: "high", small: "low" } },
     ],
   });
   const none = await list.execute("c2", {}, undefined, undefined, { ...fakeCtx().ctx, modelRegistry: undefined } as unknown as ExtensionContext);
@@ -502,16 +506,98 @@ test("before_agent_start in a subagent inlines worker.md and cheatsheet and omit
   assert.ok(section.includes("<pstack-worker-rules>"), section);
   assert.ok(section.includes("You are working for the operator."), section);
   assert.ok(section.includes("<pstack-subagent-cheatsheet>"), section);
+  assert.ok(section.includes("ffgrep"), "subagent cheatsheet routes search to pi-fff");
+  assert.ok(section.includes("contact sheets"), "subagent cheatsheet enforces contact-sheet rule for >4 images");
+  assert.ok(!section.includes("<pstack-runtime-hygiene>"), "main-thread hygiene block stays out of subagents");
   assert.ok(!section.includes("Agent tool (subagents) is unavailable"), "subagents never call Agent");
   assert.ok(!section.includes("never poll with bash sleep"), "main-thread polling rule stays out of subagents");
   assert.deepEqual(sub.notifications, [], "subagents emit no UI notifications");
 });
 
-test("adapter maps inherit-parent to poteto-agent, forbids bash sleep polling, and documents worktree and Windows python rules", () => {
+test("tool_call hard-caps subagent wait_timeout at 240s on get_subagent_result and Agent without touching smaller values or other tools", (t) => {
+  useEnv(t, { PI_CODING_AGENT_DIR: tempDir(t) });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const onToolCall = pi.handler("tool_call");
+
+  const longWait = { toolName: "get_subagent_result", input: { agent_id: "a1", wait: true, wait_timeout: 1500 } };
+  onToolCall(longWait, fakeCtx().ctx);
+  assert.equal(longWait.input.wait_timeout, MAX_WAIT_TIMEOUT_SECONDS);
+
+  const longAgent = { toolName: "Agent", input: { subagent_type: "poteto-agent", prompt: "go", wait_timeout: 900 } };
+  assert.equal(clampSubagentWaitTimeout(longAgent), true);
+  assert.equal(longAgent.input.wait_timeout, 240);
+
+  const okWait = { toolName: "get_subagent_result", input: { agent_id: "a2", wait: true, wait_timeout: 120 } };
+  assert.equal(clampSubagentWaitTimeout(okWait), false);
+  assert.equal(okWait.input.wait_timeout, 120);
+
+  const otherTool = { toolName: "bash", input: { command: "echo hi", wait_timeout: 900 } };
+  assert.equal(clampSubagentWaitTimeout(otherTool), false);
+  assert.equal(otherTool.input.wait_timeout, 900);
+});
+
+test("inferModelVendor and findSameVendorChannelEntries catch same-vendor alternate-provider panel routes and warn on main thread", async (t) => {
+  assert.equal(inferModelVendor("magpie/zhipu/glm-5.4:high"), "zhipu");
+  assert.equal(inferModelVendor("zai-coding-cn/glm-5.4:high"), "zhipu");
+  assert.equal(inferModelVendor("zai-coding-cn/glm-5.3:high"), "zhipu");
+  assert.equal(inferModelVendor("openrouter/anthropic/claude-fable-5-2:high"), "anthropic");
+  assert.equal(inferModelVendor("google/gemini-4-neon:xhigh"), "google");
+  assert.equal(inferModelVendor("openrouter/cohere/command-r"), "cohere");
+
+  const singleVendorConfig = [
+    "feature, refactoring: inherit-parent",
+    "arena runners: magpie/zhipu/glm-5.4:high, zai-coding-cn/glm-5.3:high",
+    "arena cross-judge pool: zai-coding-cn/glm-5.4:high, zai-coding-cn/glm-5.3:high",
+    "interrogate reviewers: magpie/zhipu/glm-5.4:high, zai-coding-cn/glm-5.3:high",
+  ].join("\n");
+  const flagged = findSameVendorChannelEntries(singleVendorConfig, "magpie/zhipu/glm-5.4");
+  assert.deepEqual(
+    flagged.map((f) => [f.role, f.entry, f.vendor, f.provider, f.preferredProvider]),
+    [
+      ["arena runners", "zai-coding-cn/glm-5.3:high", "zhipu", "zai-coding-cn", "magpie"],
+      ["arena cross-judge pool", "zai-coding-cn/glm-5.4:high", "zhipu", "zai-coding-cn", "magpie"],
+      ["arena cross-judge pool", "zai-coding-cn/glm-5.3:high", "zhipu", "zai-coding-cn", "magpie"],
+      ["interrogate reviewers", "zai-coding-cn/glm-5.3:high", "zhipu", "zai-coding-cn", "magpie"],
+    ],
+  );
+
+  const crossVendorConfig = [
+    "interrogate reviewers: anthropic/claude-fable-5-2:high, anthropic/claude-opus-5-5:high, google/gemini-4-neon:xhigh",
+    "arena cross-judge pool: google/gemini-4-neon:xhigh",
+  ].join("\n");
+  assert.deepEqual(findSameVendorChannelEntries(crossVendorConfig, "anthropic/claude-opus-5-5"), []);
+
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  mkdirSync(join(agentDir, "agents"), { recursive: true });
+  writeFileSync(join(agentDir, "agents", "settings.json"), JSON.stringify({ version: 1, builtInEnabled: true }));
+  writeFileSync(join(agentDir, MODELS_FILE), singleVendorConfig);
+
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const seen = fakeCtx();
+  const ctx = { ...seen.ctx, model: fakeModel("magpie", "zhipu/glm-5.4", true) } as unknown as ExtensionContext;
+  const event = hostEvent(PACKAGE_ROOT);
+  await pi.handler("before_agent_start")(event, ctx);
+  const section = event.systemPromptOptions.sections[PSTACK_SECTION]!;
+  assert.ok(section.includes("<pstack-models-channel-warning>"), section);
+  assert.ok(section.includes("zai-coding-cn/glm-5.4:high"), section);
+  assert.ok(section.includes("<pstack-runtime-hygiene>"), section);
+  assert.ok(section.includes("end your turn immediately"), section);
+  assert.ok(section.includes("hard-capped at 240s"), section);
+  assert.ok(section.includes("show-me-your-work"), section);
+});
+
+test("adapter maps inherit-parent to poteto-agent, routes search to pi-fff, caps wait_timeout, mandates contact sheets, and scopes show-me-your-work", () => {
   const adapter = readFileSync(join(PACKAGE_ROOT, ADAPTER_REL), "utf8");
   assert.doesNotMatch(adapter, /\| `auto` or `inherit-parent` \| Omit `model`, and spawn `pstack-worker`\. \|/);
   assert.match(adapter, /\| `auto` or `inherit-parent` \| Omit `model`.*poteto-agent/);
-  assert.match(adapter, /wait_timeout.*240/);
+  assert.match(adapter, /\| `Grep`, `Glob` \| Prefer `ffgrep` and `fffind`/);
+  assert.match(adapter, /hard-caps `wait_timeout` at `240`/);
+  assert.match(adapter, />4.*<=3.*contact sheet/is);
+  assert.match(adapter, /same-vendor.*alternate provider channel/i);
+  assert.match(adapter, /show-me-your-work.*routine/is);
   assert.match(adapter, /sleep/i);
   assert.match(adapter, /python3/);
 });

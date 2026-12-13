@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentToolResult, BeforeAgentStartEvent, BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, BeforeAgentStartEvent, BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolCallEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
@@ -29,6 +29,10 @@ export const MODELS_FILE = "pstack-models.md";
 export const SUBAGENT_SETTINGS_REL = "agents/settings.json";
 /** The three Profiles the package ships in `<packageRoot>/agents/`. */
 export const PROFILE_FILES = ["poteto-agent.md", "comment-sicko.md", "pstack-worker.md"] as const;
+/** Hard upper bound (seconds) enforced on subagent `wait_timeout` tool arguments so waits stay inside KV cache TTL. */
+export const MAX_WAIT_TIMEOUT_SECONDS = 240;
+const WAIT_TIMEOUT_TOOLS = new Set(["get_subagent_result", "Agent"]);
+const PANEL_ROLES = new Set(["arena runners", "arena cross-judge pool", "interrogate reviewers"]);
 export const PSTACK_CORE_SKILLS = [
   "tdd",
   "architect",
@@ -106,6 +110,8 @@ export interface InjectionInput {
   builtInEnabled: boolean;
   isSubagent?: boolean;
   availableModels?: readonly Model<Api>[];
+  /** Active parent session model as `<provider>/<modelId>`, when known. */
+  currentModelId?: string;
 }
 
 export interface StaleModelEntry {
@@ -114,11 +120,121 @@ export interface StaleModelEntry {
   reason: "missing-model" | "unsupported-level";
 }
 
+export interface SameVendorChannelEntry {
+  role: string;
+  entry: string;
+  vendor: string;
+  provider: string;
+  preferredProvider: string;
+}
+
 const LEGACY_INHERIT_COMMENT_RE = /\(omit Task `?model`? and spawn `?generalPurpose`?\)/g;
 const UPDATED_INHERIT_COMMENT = "(omit Agent `model`; keep `poteto-agent` for poteto-mode delegates)";
 
 export function rewriteLegacyInheritComment(content: string): string {
   return content.replace(LEGACY_INHERIT_COMMENT_RE, UPDATED_INHERIT_COMMENT);
+}
+
+/**
+ * Clamp `wait_timeout` in place on `get_subagent_result` / `Agent` tool calls to {@link MAX_WAIT_TIMEOUT_SECONDS}.
+ * Returns `true` when an out-of-range timeout was clamped.
+ */
+export function clampSubagentWaitTimeout(event: Pick<ToolCallEvent, "toolName" | "input">): boolean {
+  if (!WAIT_TIMEOUT_TOOLS.has(event.toolName)) return false;
+  if (typeof event.input !== "object" || event.input === null) return false;
+  const input = event.input as Record<string, unknown>;
+  if (typeof input.wait_timeout === "number" && input.wait_timeout > MAX_WAIT_TIMEOUT_SECONDS) {
+    input.wait_timeout = MAX_WAIT_TIMEOUT_SECONDS;
+    return true;
+  }
+  return false;
+}
+
+const VENDOR_LEAF_PATTERNS: readonly [RegExp, string][] = [
+  [/^claude(?:[-_]|$)/, "anthropic"],
+  [/^gemini(?:[-_]|$)/, "google"],
+  [/^(?:gpt|o1|o3|o4|codex|chatgpt)(?:[-_]|$)/, "openai"],
+  [/^(?:glm|chatglm)(?:[-_]|$)/, "zhipu"],
+  [/^deepseek(?:[-_]|$)/, "deepseek"],
+  [/^qwen(?:[-_.]|\d|$)/, "alibaba"],
+  [/^(?:kimi|moonshot)(?:[-_]|$)/, "moonshot"],
+  [/^minimax(?:[-_]|$)/, "minimax"],
+  [/^grok(?:[-_]|$)/, "xai"],
+  [/^llama(?:[-_.]|\d|$)/, "meta"],
+  [/^(?:mistral|mixtral|codestral)(?:[-_]|$)/, "mistral"],
+];
+
+function stripThinkingSuffix(modelSpec: string): string {
+  const trimmed = modelSpec.trim();
+  const lastSlash = trimmed.lastIndexOf("/");
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon > lastSlash) {
+    const suffix = trimmed.slice(lastColon + 1).toLowerCase();
+    if (THINKING_LADDER.includes(suffix)) return trimmed.slice(0, lastColon);
+  }
+  return trimmed;
+}
+
+/**
+ * Infer the underlying model vendor (e.g. `zhipu`, `anthropic`, `google`) from `<provider>/<modelId>[:<thinking>]`,
+ * distinguishing the model's origin from the API gateway/channel (`magpie/zhipu/glm-5.4` and `zai-coding-cn/glm-5.4`
+ * both resolve to `zhipu`).
+ */
+export function inferModelVendor(modelSpec: string): string {
+  const key = stripThinkingSuffix(modelSpec);
+  const parts = key.split("/").filter(Boolean);
+  const leaf = (parts[parts.length - 1] ?? key).toLowerCase();
+  for (const [pattern, vendor] of VENDOR_LEAF_PATTERNS) {
+    if (pattern.test(leaf)) return vendor;
+  }
+  if (parts.length >= 3) return parts[1]!.toLowerCase();
+  return (parts[0] ?? key).toLowerCase();
+}
+
+function splitProvider(modelSpec: string): string | undefined {
+  const key = stripThinkingSuffix(modelSpec);
+  const slash = key.indexOf("/");
+  return slash > 0 ? key.slice(0, slash) : undefined;
+}
+
+/**
+ * Find panel/review entries in `pstack-models.md` that route the same underlying model vendor through an alternate
+ * provider channel (relative to `currentModelId` or an earlier entry on the same panel line).
+ */
+export function findSameVendorChannelEntries(modelsContent: string, currentModelId?: string): SameVendorChannelEntry[] {
+  const parentProvider = currentModelId ? splitProvider(currentModelId) : undefined;
+  const parentVendor = currentModelId && parentProvider ? inferModelVendor(currentModelId) : undefined;
+  const flagged: SameVendorChannelEntry[] = [];
+  for (const rawLine of modelsContent.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const role = line.slice(0, colon).trim();
+    if (!PANEL_ROLES.has(role)) continue;
+    const value = line.slice(colon + 1).trim();
+    if (!value) continue;
+    const seenVendorProvider = new Map<string, string>();
+    if (parentVendor && parentProvider) seenVendorProvider.set(parentVendor, parentProvider);
+    for (const part of value.split(",")) {
+      const entry = part.trim();
+      if (!entry || entry === "inherit-parent" || entry === "auto") continue;
+      const provider = splitProvider(entry);
+      if (!provider) continue;
+      const vendor = inferModelVendor(entry);
+      const preferredProvider = seenVendorProvider.get(vendor);
+      if (preferredProvider === undefined) {
+        seenVendorProvider.set(vendor, provider);
+      } else if (preferredProvider !== provider) {
+        flagged.push({ role, entry, vendor, provider, preferredProvider });
+      }
+    }
+  }
+  return flagged;
+}
+
+function formatSameVendorSummary(entries: readonly SameVendorChannelEntry[]): string {
+  return entries.map((item) => `${item.role}: ${item.entry} (${item.vendor} via ${item.provider} vs ${item.preferredProvider})`).join("; ");
 }
 
 export function findStaleModelEntries(modelsContent: string, available: readonly Model<Api>[]): StaleModelEntry[] {
@@ -202,12 +318,24 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
       "<pstack-subagent-cheatsheet>\n" +
         "- worker.md is already inlined above; skip reading worker.md and read <pstack-adapter> only if you need a specific mapping table.\n" +
         "- Agent, ask_question, todo_write, and pstack_models are unavailable or forbidden in subagents; decide autonomously and report your choices.\n" +
+        "- Prefer `ffgrep`/`fffind` (`pi-fff`) when available over `grep`/`find` and over `bash` for code search/file discovery; batch independent read-only calls in parallel.\n" +
+        "- Never `read` >4 screenshots/images individually: when inspecting >4 images (`.png`/`.jpg`/`.webp`), first stitch them with `python` (Pillow) into <=3 labeled contact sheets and read those instead.\n" +
         "- On native Windows Git Bash, run `python` instead of `python3`.\n" +
         "</pstack-subagent-cheatsheet>",
     );
   } else {
     blocks.push(
-      "After Agent(run_in_background: true), yield your turn for pi-web:subagent-notification or call get_subagent_result({ agent_id, wait: true, wait_timeout: 240 }); never poll with bash sleep loops.",
+      `After Agent(run_in_background: true), end your turn immediately to wait for pi-web:subagent-notification (zero-cost push). ` +
+        `Treat get_subagent_result as a fallback only (status check, missed push, or headless runs); ` +
+        `wait_timeout is hard-capped at ${MAX_WAIT_TIMEOUT_SECONDS}s (never wait >${MAX_WAIT_TIMEOUT_SECONDS}s, and never poll with bash sleep loops). ` +
+        `If a wait times out, inspect status/progress or stop_subagent instead of chaining repeated long waits.`,
+    );
+    blocks.push(
+      "<pstack-runtime-hygiene>\n" +
+        "- Search: prefer `ffgrep`/`fffind` (`pi-fff`) when available over `grep`/`find` and over `bash`; batch independent read-only calls in parallel.\n" +
+        "- Screenshots: never `read` (or ask a subagent to `read`) >4 screenshots/images one by one; stitch >4 images with `python` (Pillow) into <=3 labeled contact sheets first.\n" +
+        "- Audit scope: skip `show-me-your-work` decision logs and two-pass transcript audits on routine interactive PRs; reserve them for explicit `/skill:show-me-your-work`, high-risk changes, or long/unattended runs (`autonomous-run`, `autopilot-full`, `hillclimb`).\n" +
+        "</pstack-runtime-hygiene>",
     );
   }
   const modelsContent = readModelsFile(input.agentDir);
@@ -217,6 +345,15 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
       const stale = findStaleModelEntries(modelsContent, input.availableModels);
       if (stale.length > 0) {
         blocks.push(`<pstack-models-warning>Stale entries in ${MODELS_FILE}: ${formatStaleModelsSummary(stale)}. Run /skill:setup-pstack to refresh.</pstack-models-warning>`);
+      }
+    }
+    if (!input.isSubagent) {
+      const sameVendorChannels = findSameVendorChannelEntries(modelsContent, input.currentModelId);
+      if (sameVendorChannels.length > 0) {
+        blocks.push(
+          `<pstack-models-channel-warning>Same-vendor alternate-provider panel entries in ${MODELS_FILE}: ${formatSameVendorSummary(sameVendorChannels)}. ` +
+            "Alternate channels for the same model vendor add no cross-vendor diversity and may hit low-throughput endpoints; omit `model` (inherit the parent channel) for same-vendor reviews when no other vendor is available, and run /skill:setup-pstack to clean up panel roles.</pstack-models-channel-warning>",
+        );
       }
     }
   }
@@ -663,6 +800,8 @@ export function clampTier(levels: readonly string[], tier: string): string | und
 export interface ModelReport {
   /** `provider/modelId`: what the `Agent` tool's `model` takes, before any `:<thinking>` suffix. */
   id: string;
+  /** Underlying model vendor (e.g. `anthropic`, `google`, `zhipu`), independent of proxy/channel provider. */
+  vendor: string;
   /** The levels the host lets this model run at, low to high, pi-ai's list verbatim. */
   thinkingLevels: string[];
   /** For each budget, the level the model runs at ({@link clampTier}); `null` when it has none that low. */
@@ -684,7 +823,12 @@ export function describeModels(available: readonly Model<Api>[]): ModelReport[] 
     if (seen.has(id)) continue;
     seen.add(id);
     const thinkingLevels = getSupportedThinkingLevels(model);
-    report.push({ id, thinkingLevels, tiers: { large: clampTier(thinkingLevels, "large") ?? null, medium: clampTier(thinkingLevels, "medium") ?? null, small: clampTier(thinkingLevels, "small") ?? null } });
+    report.push({
+      id,
+      vendor: inferModelVendor(id),
+      thinkingLevels,
+      tiers: { large: clampTier(thinkingLevels, "large") ?? null, medium: clampTier(thinkingLevels, "medium") ?? null, small: clampTier(thinkingLevels, "small") ?? null },
+    });
   }
   return report.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -705,15 +849,16 @@ const pstackModelsTool: ToolDefinition<typeof PstackModelsParams, PstackModelsDe
   name: PSTACK_MODELS_TOOL,
   label: "pstack models",
   description:
-    "List the models this session can give a subagent, with the thinking levels each one supports and the level pstack " +
+    "List the models this session can give a subagent, with each model's underlying vendor, supported thinking levels, and the level pstack " +
     "would use for it under each budget (large, medium, small). Read-only, no arguments. Returns compact JSON: " +
-    '{ budgetTiers, models: [{ id: "provider/modelId", thinkingLevels, tiers: { large, medium, small } }] }. ' +
+    '{ budgetTiers, models: [{ id: "provider/modelId", vendor, thinkingLevels, tiers: { large, medium, small } }] }. ' +
     "Only models whose provider has working credentials appear. Use it only during /skill:setup-pstack or when " +
     "<pstack-models> in the system prompt is missing or reports stale model ids; in normal runs read <pstack-models> directly.",
-  promptSnippet: "List the models available for subagents with their thinking levels (for /skill:setup-pstack or stale model errors).",
+  promptSnippet: "List the models available for subagents with their vendors and thinking levels (for /skill:setup-pstack or stale model errors).",
   promptGuidelines: [
     "Call pstack_models only during /skill:setup-pstack or when <pstack-models> is missing or reports stale entries; never call it in normal runs when <pstack-models> is already in the system prompt, and never shell out to `pi --list-models`.",
     "Write a model into a pstack role line as `<id>:<level>`, taking the level from that model's `tiers` for the chosen budget, so it never exceeds the budget or the model.",
+    "Use each model's `vendor` (not just its provider prefix) to choose cross-vendor panels; do not treat two providers serving the same model vendor as cross-vendor diversity.",
   ],
   parameters: PstackModelsParams,
 
@@ -818,9 +963,10 @@ export default function pstackBridge(pi: ExtensionAPI): void {
     const builtInEnabled = readBuiltInEnabled(agentDir);
     const sessionDir = ctx.sessionManager.getSessionDir() || defaultSessionDir(ctx.cwd, agentDir);
     const availableModels = isSubagent ? undefined : safeAvailableModels(ctx);
+    const currentModelId = !isSubagent && ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
     const prompt = applyBeforeAgentStart(
       event,
-      buildInjectionBlocks({ agentDir, packageRoot, sessionDir, builtInEnabled, isSubagent, availableModels }),
+      buildInjectionBlocks({ agentDir, packageRoot, sessionDir, builtInEnabled, isSubagent, availableModels, currentModelId }),
     );
     if (!isSubagent) {
       if (!warnedBuiltIns) warnedBuiltIns = notifyIfDisabled(ctx, builtInEnabled, packageRoot);
@@ -837,6 +983,10 @@ export default function pstackBridge(pi: ExtensionAPI): void {
       }
     }
     return prompt;
+  });
+
+  pi.on("tool_call", (event) => {
+    clampSubagentWaitTimeout(event);
   });
 
   pi.registerTool(askQuestionTool);

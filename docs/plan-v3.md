@@ -28,12 +28,13 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 | 做什么 | 怎么做 |
 |---|---|
-| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（排在前面的扩展替换整段提示时追加返回）：adapter 提示、核心 pstack skill 防遮蔽清单、`<pstack-root>`、清洗并校验过陈旧模型 ID 的 `<pstack-models>`、`<pstack-session-dir>`；主线程追加禁止 `bash sleep` 轮询与 built-ins 关提示，子代理内联 `worker.md` 与精简速查表 |
+| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（排在前面的扩展替换整段提示时追加返回）：adapter 提示、核心 pstack skill 防遮蔽清单、`<pstack-root>`、清洗并校验过陈旧模型 ID 与同厂商跨通道面板项的 `<pstack-models>`、`<pstack-session-dir>`；主线程追加直接 yield 等推送 / `get_subagent_result` 兜底（硬上限 240s）、`<pstack-runtime-hygiene>`（优先 `pi-fff`、`>4` 图先拼 `<=3` 张 contact sheet、普通 PR 默认不做双轮 `show-me-your-work`）与 built-ins 关提示，子代理内联 `worker.md` 与含 `pi-fff`/拼图约束的精简速查表 |
+| `tool_call` 硬上限 | 拦截 `get_subagent_result` 与 `Agent` 的 `wait_timeout`，超过 `240` 秒时原地钳位到 `240` 秒，防止 900s/1500s 盲等并留在 5 分钟 KV cache TTL 内 |
 | Profile 自写与自升级 | `~/.pi/agent/agents/` 下三个文件缺失即写；已有旧版 `pistack_profile_rev` 或 legacy v1（`extensions: pstack-bridge`）且未手钉 `model:` 时原子升级，用户自定义 `model:` 或非 pistack Profile 保持不动 |
 | 通知 | built-ins 关或 `pstack-models.md` 含陈旧模型且有 UI 时，主会话每类至多一次 `ctx.ui.notify` |
 | `ask_question` | 单选 `ctx.ui.select`；多选一次 `ctx.ui.input` 按编号解析（`parseMultiSelection`）；子代理（header `parentSession` 且有 `pi-web:subagent` 条目）回文本；无 UI 回文本让模型正文提问 |
 | `todo_write` | 主会话 `pi.appendEntry("pstack:todo", items)` + `ctx.ui.setWidget("pstack-todo", lines)`；子代理会话直接拦截并返回文本，不写条目不改 widget |
-| `pstack_models` | 只读：`ctx.modelRegistry.getAvailable()` 每个模型给 `{ id, thinkingLevels, tiers }`，仅在 `/skill:setup-pstack` 或 `<pstack-models>` 缺失/陈旧时调用 |
+| `pstack_models` | 只读：`ctx.modelRegistry.getAvailable()` 每个模型给 `{ id, vendor, thinkingLevels, tiers }`，用于 `/skill:setup-pstack` 按真实底层厂商选跨厂商面板且不超预算，仅在 setup 或 `<pstack-models>` 缺失/陈旧时调用 |
 
 **Adapter**（`docs/harness/pi-electron.md`）：Tools / Subagent fields / Models / setup-pstack / Paths / Cursor-only features。关键映射：`Task`→`Agent`；`generalPurpose` 与未指明类型→`pstack-worker`（ADR 0003）；`readonly: true`→`explore`；`environment: "cloud"`→`isolation: "worktree"`；slug→`<provider>/<model>:<level>`；sessions 路径与 slug 规则；Cursor-only 一律 `Skipped in pi-agent-electron: …`，TERMS 之外 skill 还会叫模型用的 Cursor 内置（`/loop`、`/deslop`、`control-ui`、`control-cli`、`create-skill`、Custom Mode、Plan Mode、`/add-plugin`）也各有去向；`cloud_base_branch` 让 worker 在自己的分支上 `reset --hard`，不建固定名字的分支。`setup-pstack` 的 Step 0 看系统提示里有没有「Agent 不可用」那行，有则 `ask_question` 后跑脚本；Detect 与 Budget 经 `pstack_models` 取 id 与向下钳位的 tiers。
 

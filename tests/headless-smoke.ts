@@ -69,6 +69,7 @@ const { skills, diagnostics: skillDiagnostics } = loader.getSkills();
 const entry = join(PACKAGE_ROOT, "extensions", "pstack-bridge.ts");
 const bridge = extensions.find((e) => resolve(e.path) === entry);
 const handlers = bridge?.handlers.get("before_agent_start") ?? [];
+const toolCallHandlers = bridge?.handlers.get("tool_call") ?? [];
 const tools = bridge?.tools;
 
 // The vendored skills: every directory under vendor/pstack/skills is a skill, and nothing else loads.
@@ -140,11 +141,11 @@ const MODELS = [
   { id: "gpt-5-mini", provider: "openai", reasoning: false },
 ];
 
-/** What `pstack_models` must answer for {@link MODELS}: sorted ids, the host's levels, each budget pre-clamped downward. */
+/** What `pstack_models` must answer for {@link MODELS}: sorted ids, vendors, the host's levels, each budget pre-clamped downward. */
 const EXPECTED_MODELS = [
-  { id: "anthropic/claude-opus-5-5", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
-  { id: "openai/gpt-5-mini", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
-  { id: "zhipu/glm-5", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
+  { id: "anthropic/claude-opus-5-5", vendor: "anthropic", thinkingLevels: ["off", "minimal", "low", "medium", "high"], tiers: { large: "high", medium: "high", small: "medium" } },
+  { id: "openai/gpt-5-mini", vendor: "openai", thinkingLevels: ["off"], tiers: { large: null, medium: null, small: null } },
+  { id: "zhipu/glm-5", vendor: "zhipu", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"], tiers: { large: "xhigh", medium: "high", small: "medium" } },
 ];
 
 function toolCtx(user: { hasUI?: boolean; parentSession?: string }, answer?: string) {
@@ -239,6 +240,9 @@ const subagentCtx = {
 if (handlers.length === 1) await handlers[0]!(subagentEvent.event, subagentCtx);
 const subagentSection: string | undefined = subagentEvent.event.systemPromptOptions.sections["pstack"];
 
+const clampedToolEvent = { type: "tool_call", toolCallId: "tc1", toolName: "get_subagent_result", input: { agent_id: "sub1", wait: true, wait_timeout: 900 } };
+if (toolCallHandlers.length === 1) await toolCallHandlers[0]!(clampedToolEvent as never, ctx);
+
 // ---- Report ---------------------------------------------------------------------------------------------------------
 
 const parseSettings = (text: string) => JSON.parse(text) as { builtInEnabled?: unknown; version?: unknown; disabledBuiltIns?: unknown; maxConcurrent?: unknown };
@@ -299,7 +303,16 @@ const checks: [string, boolean][] = [
       subagentSection.includes("<pstack-worker-rules>") &&
       subagentSection.includes("You are working for the operator.") &&
       subagentSection.includes("<pstack-subagent-cheatsheet>") &&
+      subagentSection.includes("ffgrep") &&
+      subagentSection.includes("contact sheets") &&
       !subagentSection.includes("Agent tool (subagents) is unavailable"),
+  ],
+  [
+    "main before_agent_start injects runtime hygiene and tool_call clamps wait_timeout > 240 to 240",
+    section?.includes("<pstack-runtime-hygiene>") === true &&
+      section.includes("hard-capped at 240s") &&
+      toolCallHandlers.length === 1 &&
+      clampedToolEvent.input.wait_timeout === 240,
   ],
 ];
 

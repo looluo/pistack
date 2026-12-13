@@ -45,7 +45,7 @@ Then, once per agent dir:
 package.json              the Pi manifest: skills → vendor/pstack/skills, extension → extensions/pstack-bridge.ts
 vendor/pstack/            the upstream pstack: skills/, agents/, docs/guide/, docs/harness/claude-code.md, README, LICENSE
 docs/harness/pi-electron.md   the Adapter: every Cursor name a skill uses, mapped to this host
-extensions/pstack-bridge.ts   the Bridge: prompt injection, Profile self-write, ask_question, todo_write, pstack_models
+extensions/pstack-bridge.ts   the Bridge: prompt injection, tool_call wait_timeout cap, Profile self-write, ask_question, todo_write, pstack_models
 agents/                   the three Profiles the bridge copies into ~/.pi/agent/agents/
 scripts/enable-builtins.mjs   turns Pi's built-in subagents on (merge-write)
 tests/                    node --test unit tests; npm run smoke loads the package under the real SDK
