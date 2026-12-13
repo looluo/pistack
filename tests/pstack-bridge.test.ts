@@ -209,6 +209,8 @@ test("the three shipped Profiles open session extensions, deny memory/bridge too
   assert.match(workerText, /^run_in_background: true$/m, "pstack-worker defaults to background execution");
   const sickoText = readFileSync(join(PACKAGE_ROOT, "agents", "comment-sicko.md"), "utf8");
   assert.match(sickoText, /^load_skills: false$/m, "comment-sicko skips global skill catalog");
+  assert.match(sickoText, /^pistack_profile_rev: [3-9]\d*$/m, "comment-sicko bumped rev for pi-web-access block");
+  assert.match(sickoText, /^disallowed_tools: .*ext:pi-web-access/m, "comment-sicko blocks pi-web-access tools");
 });
 
 test("resolveAgentDir follows the host's rule: PI_CODING_AGENT_DIR with ~ expanded, else ~/.pi/agent", () => {
@@ -584,6 +586,8 @@ test("inferModelVendor and findSameVendorChannelEntries catch same-vendor altern
   assert.ok(section.includes("<pstack-models-channel-warning>"), section);
   assert.ok(section.includes("zai-coding-cn/glm-5.4:high"), section);
   assert.ok(section.includes("<pstack-runtime-hygiene>"), section);
+  assert.ok(section.includes("over `bash` (`rg`, `grep`, `find`, `ls`, `cat`"), section);
+  assert.ok(section.includes("omit `Read .../worker.md before anything else.`"), section);
   assert.ok(section.includes("end your turn immediately"), section);
   assert.ok(section.includes("hard-capped at 240s"), section);
   assert.ok(section.includes("show-me-your-work"), section);
@@ -594,6 +598,7 @@ test("adapter maps inherit-parent to poteto-agent, routes search to pi-fff, caps
   assert.doesNotMatch(adapter, /\| `auto` or `inherit-parent` \| Omit `model`, and spawn `pstack-worker`\. \|/);
   assert.match(adapter, /\| `auto` or `inherit-parent` \| Omit `model`.*poteto-agent/);
   assert.match(adapter, /\| `Grep`, `Glob` \| Prefer `ffgrep` and `fffind`/);
+  assert.match(adapter, /Omit it when spawning `poteto-agent`, `pstack-worker`, or `comment-sicko`.*built-in `explore`/);
   assert.match(adapter, /hard-caps `wait_timeout` at `240`/);
   assert.match(adapter, />4.*<=3.*contact sheet/is);
   assert.match(adapter, /same-vendor.*alternate provider channel/i);

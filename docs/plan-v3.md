@@ -38,7 +38,7 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 **Adapter**（`docs/harness/pi-electron.md`）：Tools / Subagent fields / Models / setup-pstack / Paths / Cursor-only features。关键映射：`Task`→`Agent`；`generalPurpose` 与未指明类型→`pstack-worker`（ADR 0003）；`readonly: true`→`explore`；`environment: "cloud"`→`isolation: "worktree"`；slug→`<provider>/<model>:<level>`；sessions 路径与 slug 规则；Cursor-only 一律 `Skipped in pi-agent-electron: …`，TERMS 之外 skill 还会叫模型用的 Cursor 内置（`/loop`、`/deslop`、`control-ui`、`control-cli`、`create-skill`、Custom Mode、Plan Mode、`/add-plugin`）也各有去向；`cloud_base_branch` 让 worker 在自己的分支上 `reset --hard`，不建固定名字的分支。`setup-pstack` 的 Step 0 看系统提示里有没有「Agent 不可用」那行，有则 `ask_question` 后跑脚本；Detect 与 Budget 经 `pstack_models` 取 id 与向下钳位的 tiers。
 
-**Profile**：三个都带 `pistack_profile_rev: 2`、`load_extensions: true`、`tools: read, bash, edit, write, grep, find, ls, ext:*` 与 `disallowed_tools: ext:pi-memory, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models`（放开会话级扩展如 `pi-fff`/`pi-lsp`，同时屏蔽记忆与主线程工具）。`poteto-agent` 与 `pstack-worker` 均设 `run_in_background: true`；`comment-sicko` 设 `load_skills: false` 与 `mcp: off`。
+**Profile**：三个都带 `pistack_profile_rev`（`poteto-agent`/`pstack-worker` 为 `2`，`comment-sicko` 为 `3`）、`load_extensions: true`、`tools: read, bash, edit, write, grep, find, ls, ext:*` 与 `disallowed_tools: ext:pi-memory, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models`（放开会话级扩展如 `pi-fff`/`pi-lsp`，同时屏蔽记忆与主线程工具）。`poteto-agent` 与 `pstack-worker` 均设 `run_in_background: true`；`comment-sicko` 额外屏蔽 `ext:pi-web-access` 并设 `load_skills: false` 与 `mcp: off`。
 
 ## 4. 相对 v2 砍掉的
 

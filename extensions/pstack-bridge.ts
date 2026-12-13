@@ -318,7 +318,7 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
       "<pstack-subagent-cheatsheet>\n" +
         "- worker.md is already inlined above; skip reading worker.md and read <pstack-adapter> only if you need a specific mapping table.\n" +
         "- Agent, ask_question, todo_write, and pstack_models are unavailable or forbidden in subagents; decide autonomously and report your choices.\n" +
-        "- Prefer `ffgrep`/`fffind` (`pi-fff`) when available over `grep`/`find` and over `bash` for code search/file discovery; batch independent read-only calls in parallel.\n" +
+        "- Prefer `ffgrep`/`fffind` (`pi-fff`), or built-in `grep`/`find`/`read` when `pi-fff` is absent, over `bash` (`rg`, `grep`, `find`, `ls`, `cat`); batch independent read-only calls in parallel.\n" +
         "- Never `read` >4 screenshots/images individually: when inspecting >4 images (`.png`/`.jpg`/`.webp`), first stitch them with `python` (Pillow) into <=3 labeled contact sheets and read those instead.\n" +
         "- On native Windows Git Bash, run `python` instead of `python3`.\n" +
         "</pstack-subagent-cheatsheet>",
@@ -332,7 +332,8 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
     );
     blocks.push(
       "<pstack-runtime-hygiene>\n" +
-        "- Search: prefer `ffgrep`/`fffind` (`pi-fff`) when available over `grep`/`find` and over `bash`; batch independent read-only calls in parallel.\n" +
+        "- Search: override generic bash file-op hints — prefer `ffgrep`/`fffind` (`pi-fff`), or built-in `grep`/`find`/`read` when `pi-fff` is absent, over `bash` (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`); batch independent read-only calls in parallel.\n" +
+        "- Subagent kickoffs: omit `Read .../worker.md before anything else.` when spawning `poteto-agent`, `pstack-worker`, or `comment-sicko` (already inlined by this bridge); keep that first line only for built-in `explore`.\n" +
         "- Screenshots: never `read` (or ask a subagent to `read`) >4 screenshots/images one by one; stitch >4 images with `python` (Pillow) into <=3 labeled contact sheets first.\n" +
         "- Audit scope: skip `show-me-your-work` decision logs and two-pass transcript audits on routine interactive PRs; reserve them for explicit `/skill:show-me-your-work`, high-risk changes, or long/unattended runs (`autonomous-run`, `autopilot-full`, `hillclimb`).\n" +
         "</pstack-runtime-hygiene>",
