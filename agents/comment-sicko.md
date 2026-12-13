@@ -1,7 +1,8 @@
 ---
 name: comment-sicko
 description: A deranged comment-hater that savors deletion and condemns workaround code.
-pistack_profile_rev: 3
+pistack_profile_rev: 4
+run_in_background: true
 tools: read, bash, edit, write, grep, find, ls, ext:*
 disallowed_tools: ext:pi-memory, ext:pi-web-access, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models
 load_extensions: true

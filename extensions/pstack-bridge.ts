@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentToolResult, BeforeAgentStartEvent, BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolCallEvent, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, BeforeAgentStartEvent, BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext, ExtensionToolContext, NormalizedBuildSystemPromptOptions, ToolCallEvent, ToolDefinition, ToolResultEvent, ToolResultEventResult } from "@earendil-works/pi-coding-agent";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
@@ -31,6 +31,12 @@ export const SUBAGENT_SETTINGS_REL = "agents/settings.json";
 export const PROFILE_FILES = ["poteto-agent.md", "comment-sicko.md", "pstack-worker.md"] as const;
 /** Hard upper bound (seconds) enforced on subagent `wait_timeout` tool arguments so waits stay inside KV cache TTL. */
 export const MAX_WAIT_TIMEOUT_SECONDS = 240;
+/** Subagent profiles that must run in the background during interactive UI sessions. */
+export const BACKGROUND_SUBAGENT_TYPES = new Set(["poteto-agent", "pstack-worker", "comment-sicko", "explore"]);
+/** Main-thread context token watermarks that emit a one-time, KV-cache-safe offload reminder via `tool_result`. */
+export const CONTEXT_OFFLOAD_THRESHOLDS = [120_000, 200_000] as const;
+/** Maximum per-session `tool_result` nudges for bash file-inspection/inline-python-edit anti-patterns. */
+export const MAX_BASH_ANTIPATTERN_NUDGES = 2;
 const WAIT_TIMEOUT_TOOLS = new Set(["get_subagent_result", "Agent"]);
 const PANEL_ROLES = new Set(["arena runners", "arena cross-judge pool", "interrogate reviewers"]);
 export const PSTACK_CORE_SKILLS = [
@@ -148,6 +154,82 @@ export function clampSubagentWaitTimeout(event: Pick<ToolCallEvent, "toolName" |
     return true;
   }
   return false;
+}
+
+/**
+ * Enforce `run_in_background: true` in place on interactive UI `Agent` calls for known pstack/review subagent types.
+ * Leaves headless/print runs (`hasUI === false`) untouched so non-UI runs do not wait on UI push notifications.
+ */
+export function enforceBackgroundSubagent(event: Pick<ToolCallEvent, "toolName" | "input">, hasUI: boolean): boolean {
+  if (!hasUI || event.toolName !== "Agent") return false;
+  if (typeof event.input !== "object" || event.input === null) return false;
+  const input = event.input as Record<string, unknown>;
+  const subagentType = typeof input.subagent_type === "string" ? input.subagent_type.trim() : "";
+  if (!BACKGROUND_SUBAGENT_TYPES.has(subagentType)) return false;
+  if (input.run_in_background === true) return false;
+  input.run_in_background = true;
+  return true;
+}
+
+export type BashFileAntipattern = "inline-python-edit" | "shell-file-inspect";
+
+const LEADING_CD_RE = /^\s*cd\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)\s*/;
+const SHELL_INSPECT_START_RE = /^(?:sed\s+-n\b|grep\b|rg\b|cat\b|head\b|tail\b|ls\b|find\b)/;
+const NON_INSPECT_CMD_RE = /\b(?:git|gh|go\s+(?:test|vet|build|run|mod|env|fmt)|gofmt|npm|npx|node|python3?|pytest|cargo|make|docker|rm|mv|cp|mkdir|touch)\b/;
+const INLINE_PYTHON_RE = /\bpython3?\b[\s\S]*(?:<<|\s-c\b)/;
+const PYTHON_FILE_WRITE_RE = /\.write(?:_text)?\s*\(/;
+const PYTHON_IMAGE_OR_DATA_RE = /\b(?:PIL|Image|ImageDraw|contact[_-]?sheet|matplotlib|openpyxl|pandas|xlsx)\b/i;
+
+/**
+ * Detect high-signal bash file-inspection or inline-python file-editing anti-patterns on a completed `bash` tool result.
+ * Pure read/search shell invocations and inline python heredoc edits should use native `read`/`edit`/`write`/`grep`/`find`
+ * (or `ffgrep`/`fffind`) with absolute paths, including inside manual git worktrees.
+ */
+export function detectBashFileAntipattern(
+  event: Pick<ToolResultEvent, "toolName" | "input" | "isError" | "parentToolCallId">,
+): BashFileAntipattern | undefined {
+  if (event.toolName !== "bash" || event.isError || event.parentToolCallId !== undefined) return undefined;
+  const command = typeof event.input?.command === "string" ? event.input.command : "";
+  if (!command.trim()) return undefined;
+  if (INLINE_PYTHON_RE.test(command) && PYTHON_FILE_WRITE_RE.test(command) && !PYTHON_IMAGE_OR_DATA_RE.test(command)) {
+    return "inline-python-edit";
+  }
+  const stripped = command.replace(LEADING_CD_RE, "");
+  if (SHELL_INSPECT_START_RE.test(stripped) && !stripped.includes(">") && !NON_INSPECT_CMD_RE.test(stripped)) {
+    return "shell-file-inspect";
+  }
+  return undefined;
+}
+
+export function formatBashAntipatternNudge(kind: BashFileAntipattern): string {
+  if (kind === "inline-python-edit") {
+    return "[pistack] Avoid inline `python` scripts to edit source/test/doc files — use `edit` or `write` directly with absolute paths (works inside git worktrees too).";
+  }
+  return "[pistack] Avoid shelling out to `bash` (`sed`, `grep`, `cat`, `head`, `tail`, `ls`) for routine file inspection — use `ffgrep`/`fffind`, or built-in `read`/`grep`/`find` with absolute paths (works inside git worktrees too), and batch read-only calls in parallel.";
+}
+
+/**
+ * Evaluate main-thread context usage against {@link CONTEXT_OFFLOAD_THRESHOLDS}.
+ * Automatically resets the watermark back to `0` after compaction drops tokens below the first threshold.
+ */
+export function checkContextOffloadNudge(
+  tokens: number | null | undefined,
+  watermarkIndex: number,
+): { nudge?: string; nextWatermark: number } {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return { nextWatermark: watermarkIndex };
+  if (tokens < CONTEXT_OFFLOAD_THRESHOLDS[0]) return { nextWatermark: 0 };
+  let matched = -1;
+  for (let i = 0; i < CONTEXT_OFFLOAD_THRESHOLDS.length; i++) {
+    if (tokens >= CONTEXT_OFFLOAD_THRESHOLDS[i]!) matched = i;
+  }
+  if (matched < watermarkIndex) return { nextWatermark: watermarkIndex };
+  const k = Math.round(tokens / 1000);
+  return {
+    nextWatermark: matched + 1,
+    nudge:
+      `[pistack] Main-thread context is ~${k}k tokens. Offload upcoming bulk edits, multi-run probes, or long test/E2E suites to a fresh background subagent ` +
+      "(pass the manual worktree's absolute path in the brief when applicable) to avoid high per-turn prompt costs.",
+  };
 }
 
 const VENDOR_LEAF_PATTERNS: readonly [RegExp, string][] = [
@@ -318,7 +400,7 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
       "<pstack-subagent-cheatsheet>\n" +
         "- worker.md is already inlined above; skip reading worker.md and read <pstack-adapter> only if you need a specific mapping table.\n" +
         "- Agent, ask_question, todo_write, and pstack_models are unavailable or forbidden in subagents; decide autonomously and report your choices.\n" +
-        "- Prefer `ffgrep`/`fffind` (`pi-fff`), or built-in `grep`/`find`/`read` when `pi-fff` is absent, over `bash` (`rg`, `grep`, `find`, `ls`, `cat`); batch independent read-only calls in parallel.\n" +
+        "- Prefer `ffgrep`/`fffind` (`pi-fff`), or built-in `grep`/`find`/`read`/`edit`/`write` (all accept absolute paths, including inside git worktrees), over `bash` (`rg`, `grep`, `find`, `ls`, `cat`, `sed`) or inline `python - <<` file-edit scripts; batch independent read-only calls in parallel.\n" +
         "- Never `read` >4 screenshots/images individually: when inspecting >4 images (`.png`/`.jpg`/`.webp`), first stitch them with `python` (Pillow) into <=3 labeled contact sheets and read those instead.\n" +
         "- On native Windows Git Bash, run `python` instead of `python3`.\n" +
         "</pstack-subagent-cheatsheet>",
@@ -332,7 +414,9 @@ export function buildInjectionBlocks(input: InjectionInput): string[] {
     );
     blocks.push(
       "<pstack-runtime-hygiene>\n" +
-        "- Search: override generic bash file-op hints — prefer `ffgrep`/`fffind` (`pi-fff`), or built-in `grep`/`find`/`read` when `pi-fff` is absent, over `bash` (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`); batch independent read-only calls in parallel.\n" +
+        "- Search & edits: override generic bash file-op hints — prefer `ffgrep`/`fffind` (`pi-fff`), or built-in `grep`/`find`/`read`/`edit`/`write` (all accept absolute paths, including inside git worktrees), over `bash` (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `sed`) or inline `python - <<` file-edit scripts; batch independent read-only calls in parallel instead of serial single-tool turns.\n" +
+        "- Background & test sequencing: always spawn `Agent` subagents (`poteto-agent`, `pstack-worker`, `comment-sicko`, `explore`) with `run_in_background: true` (interactive UI enforces background execution); do non-conflicting prep in parallel or end your turn immediately for zero-cost push. Avoid running slow (>60s) full unit/E2E suites right before a mutating review (`comment-sicko` or fix round) that will force a full rerun — run fast targeted checks before review and the full suite once on the final diff.\n" +
+        "- Context budget: once an initial phase completes and main-thread context exceeds ~120k tokens, offload upcoming bulk edits, multi-run probes, or long test/E2E suites to a fresh background subagent (pass the manual worktree's absolute path in the brief when applicable) instead of grinding 50+ turns at 200k–300k context.\n" +
         "- Subagent kickoffs: omit `Read .../worker.md before anything else.` when spawning `poteto-agent`, `pstack-worker`, or `comment-sicko` (already inlined by this bridge); keep that first line only for built-in `explore`.\n" +
         "- Screenshots: never `read` (or ask a subagent to `read`) >4 screenshots/images one by one; stitch >4 images with `python` (Pillow) into <=3 labeled contact sheets first.\n" +
         "- Audit scope: skip `show-me-your-work` decision logs and two-pass transcript audits on routine interactive PRs; reserve them for explicit `/skill:show-me-your-work`, high-risk changes, or long/unattended runs (`autonomous-run`, `autopilot-full`, `hillclimb`).\n" +
@@ -951,13 +1035,36 @@ function safeAvailableModels(ctx: Pick<ExtensionContext, "modelRegistry">): read
   }
 }
 
+function safeContextTokens(ctx: Pick<ExtensionContext, "getContextUsage">): number | undefined {
+  if (typeof ctx.getContextUsage !== "function") return undefined;
+  try {
+    const tokens = ctx.getContextUsage()?.tokens;
+    return typeof tokens === "number" ? tokens : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default function pstackBridge(pi: ExtensionAPI): void {
   const packageRoot = packageRootFromModuleUrl(import.meta.url);
   const sourcesDir = join(packageRoot, "agents");
   let warnedBuiltIns = false;
   let warnedStaleModels = false;
+  let lastSessionId: string | undefined;
+  let bashNudgeCount = 0;
+  let nextContextWatermark = 0;
+
+  function syncSessionCounters(ctx: Pick<ExtensionContext, "sessionManager">): void {
+    const id = typeof ctx.sessionManager?.getHeader === "function" ? ctx.sessionManager.getHeader()?.id : undefined;
+    if (id !== undefined && id !== lastSessionId) {
+      lastSessionId = id;
+      bashNudgeCount = 0;
+      nextContextWatermark = 0;
+    }
+  }
 
   pi.on("before_agent_start", (event, ctx) => {
+    syncSessionCounters(ctx);
     const agentDir = resolveAgentDir();
     const isSubagent = isSubagentSession(ctx);
     if (!isSubagent) ensureProfiles({ agentDir, sourcesDir });
@@ -986,8 +1093,35 @@ export default function pstackBridge(pi: ExtensionAPI): void {
     return prompt;
   });
 
-  pi.on("tool_call", (event) => {
+  pi.on("tool_call", (event, ctx) => {
     clampSubagentWaitTimeout(event);
+    enforceBackgroundSubagent(event, ctx.hasUI === true);
+  });
+
+  pi.on("tool_result", (event, ctx): ToolResultEventResult | undefined => {
+    if (event.parentToolCallId !== undefined) return undefined;
+    syncSessionCounters(ctx);
+    const nudges: string[] = [];
+
+    if (bashNudgeCount < MAX_BASH_ANTIPATTERN_NUDGES) {
+      const anti = detectBashFileAntipattern(event);
+      if (anti !== undefined) {
+        bashNudgeCount++;
+        nudges.push(formatBashAntipatternNudge(anti));
+      }
+    }
+
+    if (!isSubagentSession(ctx) && readBuiltInEnabled(resolveAgentDir())) {
+      const check = checkContextOffloadNudge(safeContextTokens(ctx), nextContextWatermark);
+      nextContextWatermark = check.nextWatermark;
+      if (check.nudge !== undefined) nudges.push(check.nudge);
+    }
+
+    if (nudges.length === 0) return undefined;
+    return {
+      content: [...event.content, { type: "text", text: `\n\n${nudges.join("\n")}` }],
+      ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+    };
   });
 
   pi.registerTool(askQuestionTool);

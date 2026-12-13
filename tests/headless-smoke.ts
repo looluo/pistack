@@ -70,6 +70,7 @@ const entry = join(PACKAGE_ROOT, "extensions", "pstack-bridge.ts");
 const bridge = extensions.find((e) => resolve(e.path) === entry);
 const handlers = bridge?.handlers.get("before_agent_start") ?? [];
 const toolCallHandlers = bridge?.handlers.get("tool_call") ?? [];
+const toolResultHandlers = bridge?.handlers.get("tool_result") ?? [];
 const tools = bridge?.tools;
 
 // The vendored skills: every directory under vendor/pstack/skills is a skill, and nothing else loads.
@@ -241,7 +242,26 @@ if (handlers.length === 1) await handlers[0]!(subagentEvent.event, subagentCtx);
 const subagentSection: string | undefined = subagentEvent.event.systemPromptOptions.sections["pstack"];
 
 const clampedToolEvent = { type: "tool_call", toolCallId: "tc1", toolName: "get_subagent_result", input: { agent_id: "sub1", wait: true, wait_timeout: 900 } };
-if (toolCallHandlers.length === 1) await toolCallHandlers[0]!(clampedToolEvent as never, ctx);
+const bgToolEvent = { type: "tool_call", toolCallId: "tc2", toolName: "Agent", input: { subagent_type: "comment-sicko", prompt: "review", run_in_background: false } };
+if (toolCallHandlers.length === 1) {
+  await toolCallHandlers[0]!(clampedToolEvent as never, ctx);
+  await toolCallHandlers[0]!(bgToolEvent as never, ctx);
+}
+const highCtx = { ...ctx, getContextUsage: () => ({ tokens: 130_000, contextWindow: 400_000, percent: 32.5 }) } as unknown as ExtensionContext;
+const bashNudgeResult =
+  toolResultHandlers.length === 1
+    ? ((await toolResultHandlers[0]!(
+        {
+          type: "tool_result",
+          toolCallId: "tc3",
+          toolName: "bash",
+          isError: false,
+          input: { command: "cd /d/wt && sed -n 1,20p app.js" },
+          content: [{ type: "text", text: "line" }],
+        } as never,
+        highCtx,
+      )) as { content?: { type: string; text?: string }[] } | undefined)
+    : undefined;
 
 // ---- Report ---------------------------------------------------------------------------------------------------------
 
@@ -308,11 +328,16 @@ const checks: [string, boolean][] = [
       !subagentSection.includes("Agent tool (subagents) is unavailable"),
   ],
   [
-    "main before_agent_start injects runtime hygiene and tool_call clamps wait_timeout > 240 to 240",
+    "main before_agent_start injects runtime hygiene, tool_call clamps wait_timeout & enforces background subagents, and tool_result nudges bash/context anti-patterns",
     section?.includes("<pstack-runtime-hygiene>") === true &&
       section.includes("hard-capped at 240s") &&
+      section.includes("exceeds ~120k tokens") &&
       toolCallHandlers.length === 1 &&
-      clampedToolEvent.input.wait_timeout === 240,
+      toolResultHandlers.length === 1 &&
+      clampedToolEvent.input.wait_timeout === 240 &&
+      bgToolEvent.input.run_in_background === true &&
+      (bashNudgeResult?.content?.[1]?.text?.includes("Avoid shelling out to `bash`") === true) &&
+      (bashNudgeResult?.content?.[1]?.text?.includes("~130k tokens") === true),
   ],
 ];
 

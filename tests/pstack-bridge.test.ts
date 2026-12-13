@@ -16,8 +16,11 @@ import type { AgentToolResult, BeforeAgentStartEvent, ExtensionAPI, ExtensionCon
 import type { Api, Model } from "@earendil-works/pi-ai";
 import pstackBridge, {
   ADAPTER_REL,
+  BACKGROUND_SUBAGENT_TYPES,
   BUDGET_TIERS,
+  CONTEXT_OFFLOAD_THRESHOLDS,
   ENABLE_BUILTINS_REL,
+  MAX_BASH_ANTIPATTERN_NUDGES,
   MAX_WAIT_TIMEOUT_SECONDS,
   MODELS_FILE,
   PROFILE_FILES,
@@ -25,10 +28,13 @@ import pstackBridge, {
   PSTACK_SECTION,
   SUBAGENT_FALLBACK,
   buildInjectionBlocks,
+  checkContextOffloadNudge,
   clampSubagentWaitTimeout,
   clampTier,
   defaultSessionDir,
   describeModels,
+  detectBashFileAntipattern,
+  enforceBackgroundSubagent,
   ensureProfiles,
   findSameVendorChannelEntries,
   inferModelVendor,
@@ -116,6 +122,10 @@ interface FakeCtxOptions {
   /** The parent's session file, as a child session's header records it. With the `pi-web:subagent` entry unless `forked`. */
   parentSession?: string;
   forked?: boolean;
+  /** Optional session id returned by `sessionManager.getHeader()`. */
+  sessionId?: string;
+  /** Optional context token count returned by `ctx.getContextUsage()`. */
+  contextTokens?: number | null;
 }
 
 /** A tool context: scripted dialogs, and spies on what the tools show the user. */
@@ -126,9 +136,11 @@ function fakeCtx(opts: FakeCtxOptions = {}) {
   const widgets: [key: string, lines: string[] | undefined][] = [];
   const notifications: [message: string, type: string | undefined][] = [];
   const cwd = PACKAGE_ROOT;
+  let contextTokens = opts.contextTokens;
   const ctx = {
     hasUI: opts.hasUI ?? true,
     cwd,
+    getContextUsage: () => (contextTokens === undefined ? undefined : { tokens: contextTokens, contextWindow: 400_000, percent: contextTokens === null ? null : (contextTokens / 400_000) * 100 }),
     ui: {
       select: async (title: string, options: string[]) => {
         dialogs.push({ method: "select", title, options: [...options] });
@@ -143,14 +155,25 @@ function fakeCtx(opts: FakeCtxOptions = {}) {
     },
     sessionManager: {
       getSessionDir: () => "",
-      getHeader: () => (opts.parentSession ? { type: "session", version: 3, id: "child", timestamp: "", cwd, parentSession: opts.parentSession } : null),
+      getHeader: () =>
+        opts.parentSession || opts.sessionId
+          ? { type: "session", version: 3, id: opts.sessionId ?? "child", timestamp: "", cwd, ...(opts.parentSession ? { parentSession: opts.parentSession } : {}) }
+          : null,
       getEntries: () =>
         opts.parentSession && !opts.forked
           ? [{ type: "custom", id: "e1", parentId: null, timestamp: "", customType: "pi-web:subagent", data: { parentSessionId: "parent" } }]
           : [],
     },
   };
-  return { ctx: ctx as unknown as ExtensionContext, dialogs, widgets, notifications };
+  return {
+    ctx: ctx as unknown as ExtensionContext,
+    dialogs,
+    widgets,
+    notifications,
+    setContextTokens: (tokens: number | null | undefined) => {
+      contextTokens = tokens;
+    },
+  };
 }
 
 const textOf = (result: AgentToolResult<unknown>): string => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
@@ -209,7 +232,8 @@ test("the three shipped Profiles open session extensions, deny memory/bridge too
   assert.match(workerText, /^run_in_background: true$/m, "pstack-worker defaults to background execution");
   const sickoText = readFileSync(join(PACKAGE_ROOT, "agents", "comment-sicko.md"), "utf8");
   assert.match(sickoText, /^load_skills: false$/m, "comment-sicko skips global skill catalog");
-  assert.match(sickoText, /^pistack_profile_rev: [3-9]\d*$/m, "comment-sicko bumped rev for pi-web-access block");
+  assert.match(sickoText, /^run_in_background: true$/m, "comment-sicko defaults to background execution");
+  assert.match(sickoText, /^pistack_profile_rev: [4-9]\d*$/m, "comment-sicko bumped rev for background execution");
   assert.match(sickoText, /^disallowed_tools: .*ext:pi-web-access/m, "comment-sicko blocks pi-web-access tools");
 });
 
@@ -587,19 +611,159 @@ test("inferModelVendor and findSameVendorChannelEntries catch same-vendor altern
   assert.ok(section.includes("zai-coding-cn/glm-5.4:high"), section);
   assert.ok(section.includes("<pstack-runtime-hygiene>"), section);
   assert.ok(section.includes("over `bash` (`rg`, `grep`, `find`, `ls`, `cat`"), section);
+  assert.ok(section.includes("inline `python - <<` file-edit scripts"), section);
+  assert.ok(section.includes("inside git worktrees"), section);
+  assert.ok(section.includes("Background & test sequencing"), section);
+  assert.ok(section.includes("exceeds ~120k tokens"), section);
   assert.ok(section.includes("omit `Read .../worker.md before anything else.`"), section);
   assert.ok(section.includes("end your turn immediately"), section);
   assert.ok(section.includes("hard-capped at 240s"), section);
   assert.ok(section.includes("show-me-your-work"), section);
 });
 
-test("adapter maps inherit-parent to poteto-agent, routes search to pi-fff, caps wait_timeout, mandates contact sheets, and scopes show-me-your-work", () => {
+test("tool_call enforces run_in_background: true on interactive UI pstack/review subagents and leaves headless runs untouched", (t) => {
+  useEnv(t, { PI_CODING_AGENT_DIR: tempDir(t) });
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const onToolCall = pi.handler("tool_call");
+
+  for (const subagentType of BACKGROUND_SUBAGENT_TYPES) {
+    const syncCall = { toolName: "Agent", input: { subagent_type: subagentType, prompt: "go", run_in_background: false } };
+    onToolCall(syncCall, fakeCtx({ hasUI: true }).ctx);
+    assert.equal(syncCall.input.run_in_background, true, `${subagentType} forced to background in interactive UI`);
+  }
+
+  const omittedBg: { toolName: string; input: Record<string, unknown> } = { toolName: "Agent", input: { subagent_type: "comment-sicko", prompt: "review" } };
+  assert.equal(enforceBackgroundSubagent(omittedBg, true), true);
+  assert.equal(omittedBg.input.run_in_background, true);
+
+  const alreadyBg = { toolName: "Agent", input: { subagent_type: "poteto-agent", prompt: "go", run_in_background: true } };
+  assert.equal(enforceBackgroundSubagent(alreadyBg, true), false);
+
+  const headlessCall = { toolName: "Agent", input: { subagent_type: "comment-sicko", prompt: "review", run_in_background: false } };
+  onToolCall(headlessCall, fakeCtx({ hasUI: false }).ctx);
+  assert.equal(headlessCall.input.run_in_background, false, "headless/print runs keep explicit foreground wait");
+
+  const customAgent = { toolName: "Agent", input: { subagent_type: "custom-sync-agent", prompt: "go", run_in_background: false } };
+  assert.equal(enforceBackgroundSubagent(customAgent, true), false);
+  assert.equal(customAgent.input.run_in_background, false);
+});
+
+test("detectBashFileAntipattern catches worktree bash reads and inline python edits without flagging tests, git, or Pillow contact sheets", () => {
+  assert.equal(
+    detectBashFileAntipattern({
+      toolName: "bash",
+      isError: false,
+      input: { command: "cd /d/Test/hrms-wt/import-late && python - <<'EOF'\np = 'app.js'\ns = open(p).read()\nopen(p, 'w').write(s.replace('a', 'b'))\nEOF" },
+    }),
+    "inline-python-edit",
+  );
+  assert.equal(
+    detectBashFileAntipattern({
+      toolName: "bash",
+      isError: false,
+      input: { command: "cd /d/Test/hrms-wt/import-late && sed -n 794,860p internal/web/performance.go" },
+    }),
+    "shell-file-inspect",
+  );
+  assert.equal(
+    detectBashFileAntipattern({
+      toolName: "bash",
+      isError: false,
+      input: { command: "cat /c/Users/u/.pi/agent/skills/unslop/SKILL.md" },
+    }),
+    "shell-file-inspect",
+  );
+
+  // Legitimate commands must never trigger
+  for (const command of [
+    "cd /d/Test/hrms-wt/import-late && go test ./internal/web/ -count=1 | tail -4",
+    "cd /d/Test/hrms-wt/import-late && git status --short && git diff --stat",
+    "cat > /tmp/pr-body.md <<'EOF'\n## Why\nEOF",
+    "python - <<'EOF'\nfrom PIL import Image\nimg.save('contact.png')\nEOF",
+    "python - <<'EOF'\nimport json\nprint(len(json.load(open('states.json'))))\nEOF",
+  ]) {
+    assert.equal(detectBashFileAntipattern({ toolName: "bash", isError: false, input: { command } }), undefined, command);
+  }
+  assert.equal(
+    detectBashFileAntipattern({ toolName: "bash", isError: true, input: { command: "cat foo.txt" } }),
+    undefined,
+    "errored bash calls are not nudged",
+  );
+  assert.equal(
+    detectBashFileAntipattern({ toolName: "read", isError: false, input: { path: "foo.txt" } }),
+    undefined,
+  );
+});
+
+test("tool_result appends rate-limited bash nudges and 120k/200k main-thread context offload reminders while preserving structuredContent", async (t) => {
+  const agentDir = tempDir(t);
+  useEnv(t, { PI_CODING_AGENT_DIR: agentDir });
+  mkdirSync(join(agentDir, "agents"), { recursive: true });
+  writeFileSync(join(agentDir, "agents", "settings.json"), JSON.stringify({ version: 1, builtInEnabled: true }));
+
+  assert.equal(checkContextOffloadNudge(80_000, 0).nudge, undefined);
+  assert.equal(checkContextOffloadNudge(CONTEXT_OFFLOAD_THRESHOLDS[0], 0).nextWatermark, 1);
+  assert.equal(checkContextOffloadNudge(150_000, 1).nudge, undefined);
+  assert.equal(checkContextOffloadNudge(CONTEXT_OFFLOAD_THRESHOLDS[1], 1).nextWatermark, 2);
+  assert.equal(checkContextOffloadNudge(50_000, 2).nextWatermark, 0, "compaction below 120k resets watermark");
+
+  const pi = fakePi();
+  pstackBridge(pi as unknown as ExtensionAPI);
+  const onToolResult = pi.handler("tool_result");
+  const main = fakeCtx({ sessionId: "s1", contextTokens: 60_000 });
+
+  const baseBash = (command: string, structuredContent?: unknown) => ({
+    type: "tool_result",
+    toolCallId: "tc1",
+    toolName: "bash",
+    isError: false,
+    input: { command },
+    content: [{ type: "text", text: "ok" }],
+    ...(structuredContent !== undefined ? { structuredContent } : {}),
+  });
+
+  // Up to MAX_BASH_ANTIPATTERN_NUDGES (2) bash nudges per session, preserving structuredContent
+  for (let i = 0; i < MAX_BASH_ANTIPATTERN_NUDGES; i++) {
+    const res = onToolResult(baseBash("cd /d/wt && sed -n 1,20p app.js", { lines: 20 }), main.ctx) as { content: { text: string }[]; structuredContent?: unknown };
+    assert.ok(res && res.content[1]?.text.includes("Avoid shelling out to `bash`"), `nudge #${i + 1}`);
+    assert.deepEqual(res.structuredContent, { lines: 20 }, "structuredContent preserved");
+  }
+  assert.equal(onToolResult(baseBash("cd /d/wt && sed -n 1,20p app.js"), main.ctx), undefined, "rate-limited after 2 nudges");
+
+  // Context crosses 120k -> fires once; stays at 150k -> quiet; crosses 200k -> fires second time
+  main.setContextTokens(125_000);
+  const res120 = onToolResult({ type: "tool_result", toolCallId: "tc2", toolName: "read", isError: false, input: { path: "a.ts" }, content: [{ type: "text", text: "file" }] }, main.ctx) as { content: { text: string }[] };
+  assert.ok(res120 && res120.content[1]?.text.includes("~125k tokens"), "120k watermark nudge");
+
+  main.setContextTokens(150_000);
+  assert.equal(onToolResult({ type: "tool_result", toolCallId: "tc3", toolName: "read", isError: false, input: { path: "b.ts" }, content: [{ type: "text", text: "file" }] }, main.ctx), undefined);
+
+  main.setContextTokens(205_000);
+  const res200 = onToolResult({ type: "tool_result", toolCallId: "tc4", toolName: "read", isError: false, input: { path: "c.ts" }, content: [{ type: "text", text: "file" }] }, main.ctx) as { content: { text: string }[] };
+  assert.ok(res200 && res200.content[1]?.text.includes("~205k tokens"), "200k watermark nudge");
+
+  // Subagent never receives main-thread context offload nudges
+  const sub = fakeCtx({ parentSession: "parent.jsonl", sessionId: "sub1", contextTokens: 210_000 });
+  assert.equal(onToolResult({ type: "tool_result", toolCallId: "tc5", toolName: "read", isError: false, input: { path: "c.ts" }, content: [{ type: "text", text: "file" }] }, sub.ctx), undefined);
+
+  // Built-ins disabled -> no offload nudge even above 120k
+  writeFileSync(join(agentDir, "agents", "settings.json"), JSON.stringify({ version: 1, builtInEnabled: false }));
+  const mainOff = fakeCtx({ sessionId: "s2", contextTokens: 140_000 });
+  assert.equal(onToolResult({ type: "tool_result", toolCallId: "tc6", toolName: "read", isError: false, input: { path: "d.ts" }, content: [{ type: "text", text: "file" }] }, mainOff.ctx), undefined);
+});
+
+test("adapter maps inherit-parent to poteto-agent, routes search to pi-fff, caps wait_timeout, enforces background UI subagents, and documents worktree/context/test hygiene", () => {
   const adapter = readFileSync(join(PACKAGE_ROOT, ADAPTER_REL), "utf8");
   assert.doesNotMatch(adapter, /\| `auto` or `inherit-parent` \| Omit `model`, and spawn `pstack-worker`\. \|/);
   assert.match(adapter, /\| `auto` or `inherit-parent` \| Omit `model`.*poteto-agent/);
   assert.match(adapter, /\| `Grep`, `Glob` \| Prefer `ffgrep` and `fffind`/);
   assert.match(adapter, /Omit it when spawning `poteto-agent`, `pstack-worker`, or `comment-sicko`.*built-in `explore`/);
+  assert.match(adapter, /enforces `run_in_background: true`/);
   assert.match(adapter, /hard-caps `wait_timeout` at `240`/);
+  assert.match(adapter, /~120K tokens/);
+  assert.match(adapter, /inline `python - <<`.*file-edit/i);
+  assert.match(adapter, /mutating review.*comment-sicko/i);
   assert.match(adapter, />4.*<=3.*contact sheet/is);
   assert.match(adapter, /same-vendor.*alternate provider channel/i);
   assert.match(adapter, /show-me-your-work.*routine/is);
