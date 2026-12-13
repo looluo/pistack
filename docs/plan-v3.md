@@ -28,8 +28,9 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 | 做什么 | 怎么做 |
 |---|---|
-| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（排在前面的扩展替换整段提示时追加返回）：adapter 提示、核心 pstack skill 防遮蔽清单、`<pstack-root>`、清洗并校验过陈旧模型 ID 与同厂商跨通道面板项的 `<pstack-models>`、`<pstack-session-dir>`；主线程追加直接 yield 等推送 / `get_subagent_result` 兜底（硬上限 240s）、`<pstack-runtime-hygiene>`（优先 `pi-fff`、`>4` 图先拼 `<=3` 张 contact sheet、普通 PR 默认不做双轮 `show-me-your-work`）与 built-ins 关提示，子代理内联 `worker.md` 与含 `pi-fff`/拼图约束的精简速查表 |
-| `tool_call` 硬上限 | 拦截 `get_subagent_result` 与 `Agent` 的 `wait_timeout`，超过 `240` 秒时原地钳位到 `240` 秒，防止 900s/1500s 盲等并留在 5 分钟 KV cache TTL 内 |
+| 注入 | 原地改 `event.systemPromptOptions.sections.pstack`（排在前面的扩展替换整段提示时追加返回）：adapter 提示、核心 pstack skill 防遮蔽清单、`<pstack-root>`、清洗并校验过陈旧模型 ID 与同厂商跨通道面板项的 `<pstack-models>`、`<pstack-session-dir>`；主线程追加直接 yield 等推送 / `get_subagent_result` 兜底（硬上限 240s）、`<pstack-runtime-hygiene>`（优先 `pi-fff` 与原生工具绝对路径/禁 worktree 下 bash 读改与内联 python 改文件、后台子代理与评审前免跑慢全量、120K 上下文分流阈值、`>4` 图先拼 `<=3` 张 contact sheet、普通 PR 默认不做双轮 `show-me-your-work`）与 built-ins 关提示，子代理内联 `worker.md` 与含 `pi-fff`/绝对路径编辑/拼图约束的精简速查表 |
+| `tool_call` 硬护栏 | 拦截 `get_subagent_result` 与 `Agent` 的 `wait_timeout`，超过 `240` 秒时原地钳位到 `240` 秒；交互式 UI 会话（`hasUI`）中对 `poteto-agent`/`pstack-worker`/`comment-sicko`/`explore` 强制 `run_in_background: true`（无头/print 运行不改） |
+| `tool_result` 轻提示 | 不改 system prompt、零 KV cache 破坏：每会话至多两次提示 `bash` 纯读/搜与内联 `python` 改文件反模式；主线程且 built-ins 开启时，在上下文越过 `120K` / `200K` tokens 水位时各追加一次外包分流提醒（压缩回落后自动复位） |
 | Profile 自写与自升级 | `~/.pi/agent/agents/` 下三个文件缺失即写；已有旧版 `pistack_profile_rev` 或 legacy v1（`extensions: pstack-bridge`）且未手钉 `model:` 时原子升级，用户自定义 `model:` 或非 pistack Profile 保持不动 |
 | 通知 | built-ins 关或 `pstack-models.md` 含陈旧模型且有 UI 时，主会话每类至多一次 `ctx.ui.notify` |
 | `ask_question` | 单选 `ctx.ui.select`；多选一次 `ctx.ui.input` 按编号解析（`parseMultiSelection`）；子代理（header `parentSession` 且有 `pi-web:subagent` 条目）回文本；无 UI 回文本让模型正文提问 |
@@ -38,7 +39,7 @@ tests/                       单测（node --test）+ 无头冒烟（SDK Default
 
 **Adapter**（`docs/harness/pi-electron.md`）：Tools / Subagent fields / Models / setup-pstack / Paths / Cursor-only features。关键映射：`Task`→`Agent`；`generalPurpose` 与未指明类型→`pstack-worker`（ADR 0003）；`readonly: true`→`explore`；`environment: "cloud"`→`isolation: "worktree"`；slug→`<provider>/<model>:<level>`；sessions 路径与 slug 规则；Cursor-only 一律 `Skipped in pi-agent-electron: …`，TERMS 之外 skill 还会叫模型用的 Cursor 内置（`/loop`、`/deslop`、`control-ui`、`control-cli`、`create-skill`、Custom Mode、Plan Mode、`/add-plugin`）也各有去向；`cloud_base_branch` 让 worker 在自己的分支上 `reset --hard`，不建固定名字的分支。`setup-pstack` 的 Step 0 看系统提示里有没有「Agent 不可用」那行，有则 `ask_question` 后跑脚本；Detect 与 Budget 经 `pstack_models` 取 id 与向下钳位的 tiers。
 
-**Profile**：三个都带 `pistack_profile_rev`（`poteto-agent`/`pstack-worker` 为 `2`，`comment-sicko` 为 `3`）、`load_extensions: true`、`tools: read, bash, edit, write, grep, find, ls, ext:*` 与 `disallowed_tools: ext:pi-memory, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models`（放开会话级扩展如 `pi-fff`/`pi-lsp`，同时屏蔽记忆与主线程工具）。`poteto-agent` 与 `pstack-worker` 均设 `run_in_background: true`；`comment-sicko` 额外屏蔽 `ext:pi-web-access` 并设 `load_skills: false` 与 `mcp: off`。
+**Profile**：三个都带 `pistack_profile_rev`（`poteto-agent`/`pstack-worker` 为 `2`，`comment-sicko` 为 `4`）、`load_extensions: true`、`run_in_background: true`、`tools: read, bash, edit, write, grep, find, ls, ext:*` 与 `disallowed_tools: ext:pi-memory, ext:pstack-bridge/ask_question, ext:pstack-bridge/todo_write, ext:pstack-bridge/pstack_models`（放开会话级扩展如 `pi-fff`/`pi-lsp`，同时屏蔽记忆与主线程工具）。`comment-sicko` 额外屏蔽 `ext:pi-web-access` 并设 `load_skills: false` 与 `mcp: off`。
 
 ## 4. 相对 v2 砍掉的
 
